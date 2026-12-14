@@ -1,13 +1,19 @@
-# GLM Plan Dashboard v1.48
+# GLM Plan Dashboard v1.51
 
-GLM + Codex 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中仅显示 GLM、默认 Codex 和番茄钟三个图标。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
+GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 余额和番茄钟四个图标。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
 
 ## 预览
 
 ![历史版本的深色胶囊状态轨与单项详情卡片](docs/sidebar-preview.png)
 
+![v1.51 状态轨四槽与 DeepSeek 余额档位（实机渲染）](docs/v151-preview.png)
+*当前四槽：GLM 换黑白 Z 标；DeepSeek 槽画满环、按余额档位着色，环下显示整数元（>¥50 蓝 / ¥5–50 亮黄 / ≤¥5 亮红），鲸鱼图标恒为品牌蓝*
+
+![v1.51 实机四槽与 DeepSeek 余额悬停卡](docs/v151-live-deepseek.png)
+*实机截图：GLM 黑白 Z、Codex、DeepSeek 蓝环余额槽、番茄钟；悬停 DeepSeek 槽弹出「充值余额 + 余额 + 档位词」详情卡*
+
 ![v1.33 呼吸灯闲忙指示与柔光彗星额度环](docs/v133-breathing-preview.png)
-*历史预览（当前状态轨为三槽）；v1.33：busy=整环白色呼吸灯（左峰值/右谷值）· 琥珀柔光=等你输入 · 彗星渐隐额度环无端点*
+*历史预览（v1.33 三槽时期）；busy=整环白色呼吸灯（左峰值/右谷值）· 琥珀柔光=等你输入 · 彗星渐隐额度环无端点*
 
 ## 功能
 
@@ -17,19 +23,29 @@ GLM + Codex 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕�
 - **数值缓动动效**：刷新后百分比数字与进度条 30fps 指数趋近新值（ease-out 观感），收敛即停，平时零开销
 - **正弦调光闪烁**：阶段切换提示由开关式闪烁改为 6 秒 3 次正弦淡入淡出
 - **左右贴边自动隐藏**：卡片左/右缘进入所在屏对应竖边 24px 内（两边都够到取更近者）松手，空闲 1.2 秒滑入该侧屏缘，露出 6px **竖向番茄进度条**（水位式：满格齐顶、随剩余时间自上而下回落，落空即到点；剩余 >50% 绿 / 20–50% 黄 / <20% 红）；鼠标触及该侧屏缘即滑出（启动后 5 秒宽限期不隐藏；拖离屏缘后不启用）。左/右停靠全对称：细边热区、region 裁剪、所在屏判定锚点、hover 面板展开方向（左停靠向右展开）随停靠侧镜像，跨屏拖动到哪块屏就贴哪块屏，停靠侧与位置记忆在 `ui_state.json`（旧文件无 `side` 字段按右停靠兼容）
+- **默认落在主显示器**（v1.49）：首启（无 `ui_state.json`）或记忆位置所在屏已拔掉时，卡片贴主屏右缘悬空 8px、竖直居中；记忆位置仍优先，拖到哪块屏就记哪块（`ui_state.json` 的 `x`/`y`/`side`）
 - **hover 详情面板**：悬停单个图标 0.3 秒，在其靠屏内一侧展开 168×64 的局部详情卡片；切换图标只更新对应项，离开轨道和卡片 0.3 秒后收起
 
-**状态轨（当前三槽）**
-- 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算和番茄阶段剩余。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
-- 平台主色不随额度变化，低于 40% 时用橙色小点提示，低于 15% 时用红色小点提示；精确百分比、重置时间、Codex 周绝对值（$已用/$上限）与今日消耗保留在 hover 详情中（GLM 周额度一并显示）。
+**状态轨（当前四槽）**
+- 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额和番茄阶段剩余（44×252）。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
+- GLM / Codex 的平台主色不随额度变化，低于 40% 时用橙色小点提示，低于 15% 时用红色小点提示；精确百分比、重置时间、Codex 周绝对值（$已用/$上限）与今日消耗保留在 hover 详情中（GLM 周额度一并显示）。**DeepSeek 槽例外**（v1.51）：不显示百分比，环画满、整圈按余额档位着色，环下写整数元——只有外环随预警变色，蓝盘白鲸鱼图标恒为品牌蓝。
+- GLM 图标（v1.51）改为黑白 Z 标：深色圆角方块 + 白色 Z 字标，取自 z.ai 官方 logo 的三块白色形状（顶横杠 / 斜主干 / 右下钩），在 12px 图标尺寸下与洋红终端符、蓝底鲸鱼、沙漏形成明确区分。
 - Codex 中转不可用时显示灰色虚线占位环，真实额度耗尽仍是红色警示点；番茄非工作时段使用灰色沙漏环，不把它误报为额度耗尽。
 - 主轨只在状态变化时重绘：番茄钟每秒一帧、额度刷新后的缓动才 30fps，保留原有离屏 Pillow + Win32 分层窗口路径，无额外运行时依赖。
-- GLM 走平台用量接口、默认 Codex 走中转站 `/v1/usage`；两者独立线程拉取与落地，任一源超时不拖慢另一源的 UI 更新。活跃时每 5 分钟刷新，空闲时每 10 分钟刷新。
+- GLM 走平台用量接口、默认 Codex 走中转站 `/v1/usage`、DeepSeek 走平台账户余额接口；各源独立线程拉取与落地，任一源超时不拖慢其余源的 UI 更新。活跃时每 5 分钟刷新，空闲时每 10 分钟刷新。
 
 **Codex 用量源（v1.28）**
 - 数据来自 Codex CLI 所配中转站（`~/.codex/config.toml` 顶层 `model_provider` 指向供应商的 `base_url`，白名单 `uapi.ccwu.cc`；key 为 `~/.codex/auth.json` 的 `OPENAI_API_KEY`，Bearer 鉴权），请求 `GET {base}/v1/usage`
 - 额度为 USD 计价订阅，无 5h 窗口：环语义取**周预算剩余比例**（如 (300-17.4)/300），hover 详情给「周 $17.4/$300 · 6天9h 后预计重置 · 今日 $17.4」；`daily_limit_usd=0` 且 `mode=unrestricted` 表示无日限额，今日已用只以文字呈现、绝不折算成比例
 - 周重置时刻由 `weekly_window_start + 7 天` 推算（服务端无显式 reset 字段），窗口起点在未来或已越过推算点时显示「等待窗口」而非编造倒计时；安全策略沿用 GLM 源（https + 域名白名单 + DNS 后私网阻断 + 禁重定向 + 响应体 64KB 上限）
+
+**DeepSeek 余额源（v1.51）**
+- 数据来自 DeepSeek 开放平台账户接口 `GET https://platform.deepseek.com/api/v0/users/get_user_summary`（`x-dsh-auth-token` 头 + 常规浏览器 UA；缺 UA 会被回 429），返回 `normal_wallets`（充值余额）与 `bonus_wallets`（赠送余额），两者 CNY 钱包之和即可用余额。
+- **凭据直接复用 DSH 登录态**：读取 `$DSH_HOME/.credentials.yaml`（未设环境变量时依次尝试 `~/.dsh-home` / `~/.dsh` / `~/.dsh-headless`）中 `records."deepseek-account-platform/default".payload.token`。不引入 PyYAML，只按缩进找目标 record 的 `token:` 行；token 不复制、不落盘、不打印、不进异常日志。DSH 自己维护刷新，这里每次抓取现读，DSH 重新登录后最迟一个刷新周期自动生效。
+- 档位阈值：`> ¥50` 正常（DeepSeek 品牌蓝环 `#4D6BFE`）/ `¥5 < 余额 ≤ ¥50` 亮黄环 / `≤ ¥5` 亮红环。**判定与显示共用同一个整数元**（四舍五入、≥0.5 进位），不会出现「显示 ¥50 却是红环」。
+- 轨道只显示 `¥306` 这样的整数元，不显示百分比；悬停详情给精确到分的总额 + 充值/赠送拆分 + 档位词（状态词着色，大数值保持品牌蓝）。跌破黄色/红色阈值各弹一次 Windows 通知，充回余额后自动复位，下次再跌破再提醒。
+- 未登录 DSH（找不到凭据）时是「未接入」而非故障：槽位保持挂载，显示 `--`、tooltip 写明原因，不计入无响应；接口/网络失败才计入 `DEAD_AFTER=12` 轮无响应，之后整槽摘牌，周期探测成功一次即挂回。
+- 点击 DeepSeek 槽单刷余额，与其它源同一退避/告警/读数持久化机制（`ui_state.json` 的 `readings.deepseek`）。
 
 **MiMo 槽（已停用，以下为历史实现）**
 - 停用前只显示会话状态：环画暗色轨道，hover 详情卡报告忙 / 等待 / 空闲；不显示用量。
@@ -81,17 +97,32 @@ python main.py             # 或双击 start.bat（pythonw 无窗口启动）
 
 > **MiMo 槽已停用（v1.48）**：不显示图标，也不扫描会话。`config.json` 的 `mimo` 段目前不会被读取，保留作历史配置。
 
+> **DeepSeek 余额槽的凭据（v1.51）**：不走上面的 GLM 兜底链，只读 DSH 登录态（`$DSH_HOME/.credentials.yaml` 的 `deepseek-account-platform/default`）。DSH 未登录时槽位显示 `--`（tooltip 写明原因），DSH 登录后一个刷新周期内自动出数；不需要也不建议把 DeepSeek token 抄进 `config.json`。
+
 **开机自启**：悬浮窗上右键 →「开机自启（点击切换）」，开启后登录 Windows 自动后台启动；对应注册表项 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `GlmDashboard`。
 
 **从 Agent / 沙盒环境重启（重要）**：DSH 等自动化沙盒把每条命令放进带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Windows Job Object，命令一结束整棵进程树（含 `wscript` 拉起的 pythonw）会被强制回收——表现为"启动成功、几秒后无声消失、无任何日志"。正确做法是让 explorer 代为启动，使 pythonw 挂到 explorer 进程树下、脱离沙盒 Job：
 
 ```powershell
-C:\Windows\explorer.exe "D:\Git-仓库\glm-plan-dashboard\launch-dashboard.vbs"
+C:\Windows\explorer.exe "E:\GIT_Space\glm-plan-dashboard\launch-dashboard.vbs"
 ```
 
 在沙盒里直接 `wscript launch-dashboard.vbs`、`pythonw main.py` 或 `schtasks` 均不可行（前两者被 Job 连坐回收，后者被沙盒拦截）。从 Git Bash 直接调 explorer 传中文路径可能因参数编码丢失而不触发，改用 `powershell Start-Process explorer.exe -ArgumentList "<vbs 路径>"`。进程在跑但看不到悬浮窗时，先检查它是否缩成了屏缘 6px 细条（鼠标触及该侧屏缘即滑出），位置记忆在 `ui_state.json`。
 
 ## 更新日志
+
+### v1.51
+- **新增 DeepSeek 余额槽**：状态轨由三槽扩到四槽（高 192 → 252，槽距仍 60，顺序 GLM / Codex / DeepSeek / 番茄）。DeepSeek 槽画满环、整圈按余额档位着色（>¥50 `#4D6BFE` / ¥5–50 亮黄 / ≤¥5 亮红），环下写整数元而非百分比；悬停卡给精确到分的余额、充值/赠送拆分与档位词。凭据只读 DSH 登录态 `$DSH_HOME/.credentials.yaml`（`deepseek-account-platform/default`），未登录时槽位保持挂载显示 `--`，接口失败才按 `DEAD_AFTER=12` 轮摘牌。
+- **GLM 图标换黑白 Z 标**：弃深蓝晶体，改为 z.ai 官方 logo 形制的深色圆角方块 + 白色 Z（顶横杠 / 梯形斜主干 / 右下折钩），12px 下与洋红终端符、蓝底鲸鱼、沙漏区分明显；GLM 环色保持不变。
+- **预警口径**：DeepSeek 图标恒为品牌蓝盘 + 白鲸，只有外环变色（用户定稿）；余额数字不染预警色，档位词在悬停卡内着色。跌破阈值弹一次通知，充回后自动复位。
+
+### v1.50
+- **修复启动 crash-loop（`reset_ts` 为 null 时 TypeError）**：GLM 短期窗口未启用时用量接口不返回 `nextResetTime`，`_apply_glm_usage` 旧写法 `result.get("short_term_reset_ts", 0)` 把 `None` 存进读数并落盘 `ui_state.json`（`readings.glm.reset_ts: null`）；下次启动恢复时 `glm_saved.get("reset_ts", 0) > now` 对显式 null 不走默认值 → `None > float` TypeError，连续崩 5 次后放弃重启，悬浮窗消失。
+- 三处修正：恢复侧（glm / mimo 两处同型隐患）改为「值真值 + 比较」双保险（与 codex 恢复同款，`None`/过期一律归 0.0=无重置点）；写入侧 `_apply_glm_usage` 改 `result.get("short_term_reset_ts") or 0` 源头拦截，null 不再落盘。现存 `ui_state.json` 里的 null 由恢复侧容错归 0，文件自愈，无需手改。
+
+### v1.49
+- **默认落点改为主显示器**：首启（无 `ui_state.json`）或记忆位置所在屏已离线时，卡片贴**主显示器**（`EnumDisplayMonitors` + `MONITORINFOF_PRIMARY`，新增 `primary_monitor_rect()`）右缘悬空 8px、竖直居中；此前按「鼠标所在屏」定位，多屏/远控虚拟屏把光标留在副屏时首启卡片会落到第二块屏（实测贴到 x=5066 的副屏右缘，主屏上什么都看不到）。记忆位置仍优先于默认值，拖到哪块屏就记哪块。
+- `ui_state.json` 的 `x`/`y` 已归位到主屏右缘（`1996, 544`，主屏 2048×1280、三槽高 192）。
 
 ### v1.48
 - 默认状态轨改为 GLM、Codex、番茄钟三槽：停用与默认账号使用同一凭证、同一用量接口的 `codex:bili` 槽，以及套餐到期的 MiMo 槽。相关账号目录和代码保留。

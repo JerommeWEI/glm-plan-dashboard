@@ -1,7 +1,8 @@
-"""GLM + Codex 悬浮小组件 + 番茄工作闹钟 — Acrylic 竖向状态轨贴靠屏幕左/右缘
+"""GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟 — Acrylic 竖向状态轨贴靠屏幕左/右缘
 
-Win11 Acrylic 真毛玻璃状态轨：GLM 深蓝晶体、Codex 洋红终端符、
-番茄沙漏三个图标槽位的圆环分别表示短期额度、Codex 周预算和当前番茄阶段剩余。
+Win11 Acrylic 真毛玻璃状态轨：GLM 黑白 Z 标、Codex 洋红终端符、DeepSeek 蓝底白鲸鱼、
+番茄沙漏四个图标槽位：圆环分别表示短期额度、Codex 周预算、DeepSeek 余额档位（满环）
+和当前番茄阶段剩余。
 拖到任意屏松手就近贴边（左/右缘皆可，跨屏生效），悬停从停靠侧对缘展开
 详情面板，空闲时自动缩成停靠侧 6px 水位式番茄进度条（满格齐顶、随剩余
 时间自上而下回落）。
@@ -429,20 +430,31 @@ def fetch_usage():
                 )
                 if not short_term_limit and not weekly_limit:
                     return None
+                def valid_percentage(limit):
+                    if not limit or isinstance(limit.get("percentage"), bool):
+                        return None
+                    try:
+                        value = float(limit.get("percentage"))
+                    except (TypeError, ValueError, OverflowError):
+                        return None
+                    return value if math.isfinite(value) and 0 <= value <= 100 else None
+
+                def reset_seconds(limit):
+                    if not limit:
+                        return None
+                    try:
+                        millis = float(limit.get("nextResetTime"))
+                    except (TypeError, ValueError, OverflowError):
+                        return None
+                    if not math.isfinite(millis) or not 1e12 <= millis < 1e14:
+                        return None
+                    return millis / 1000
+
                 return {
-                    "short_term_percentage": (
-                        float(short_term_limit.get("percentage", 0))
-                        if short_term_limit else None
-                    ),
-                    # 短期窗口的重置点（epoch 秒），供黄色倒计时条使用。
-                    "short_term_reset_ts": (
-                        float(short_term_limit.get("nextResetTime") or 0) / 1000
-                        if short_term_limit else 0
-                    ),
-                    "weekly_percentage": (
-                        float(weekly_limit.get("percentage", 0))
-                        if weekly_limit else None
-                    ),
+                    "short_term_percentage": valid_percentage(short_term_limit),
+                    "short_term_reset_ts": reset_seconds(short_term_limit),
+                    "weekly_percentage": valid_percentage(weekly_limit),
+                    "weekly_reset_ts": reset_seconds(weekly_limit),
                 }
     except (URLError, OSError, json.JSONDecodeError, KeyError) as exc:
         # OSError 兜住读响应阶段的裸 TimeoutError / socket 错误
@@ -451,6 +463,139 @@ def fetch_usage():
         print(f"API 错误: {exc}")
 
     return None
+
+
+# ── DeepSeek 账户余额（platform.deepseek.com 官方接口）──────────────────
+# 凭据来自 DSH（DeepSeek Harness）本机凭据库：<DSH_HOME>/.credentials.yaml 中
+# records."deepseek-account-platform/default".payload.token。DSH 自己维护登录态，
+# 本组件只读同一文件取最新 token（不复制、不落盘、不打印、不拼进异常日志）。
+# 余额单位元：get_user_summary 返回 normal_wallets（充值）与 bonus_wallets（赠送），
+# 可用余额 = 两者 CNY 钱包之和；轨道主读数按整数元显示并据此分级：
+#   > ¥50 → 正常（DeepSeek 蓝环）；¥5 < 余额 ≤ ¥50 → 亮黄环；≤ ¥5 → 亮红环。
+DEEPSEEK_BALANCE_URL = "https://platform.deepseek.com/api/v0/users/get_user_summary"
+DEEPSEEK_BALANCE_MAX_BYTES = 65536
+DEEPSEEK_WARN_YUAN = 50.0       # ≤50 元 → 亮黄环
+DEEPSEEK_DANGER_YUAN = 5.0      # ≤5 元 → 亮红环
+DEEPSEEK_CREDENTIAL_KEY = "deepseek-account-platform/default"
+
+
+def _deepseek_credentials_path():
+    """DSH 凭据库路径：优先 DSH_HOME 环境变量，其次常见默认目录。"""
+    home = os.environ.get("DSH_HOME")
+    candidates = [Path(home) / ".credentials.yaml"] if home else []
+    candidates += [Path.home() / name / ".credentials.yaml"
+                   for name in (".dsh-home", ".dsh", ".dsh-headless")]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def _deepseek_token():
+    """从 DSH 凭据库读取 DeepSeek 平台账户 token；失败返回空串。
+
+    不引入 PyYAML：只按 YAML 缩进结构找 records 下的目标 record，再在其
+    缩进更深的子行里找 token。文件随 DSH 刷新，每次抓取都现读。"""
+    path = _deepseek_credentials_path()
+    if path is None:
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    record_indent = None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if record_indent is None:
+            if stripped == f"{DEEPSEEK_CREDENTIAL_KEY}:":
+                record_indent = indent
+            continue
+        if indent <= record_indent:
+            break
+        if stripped.startswith("token:"):
+            token = stripped.split(":", 1)[1].strip().strip("'\"")
+            if token and not token.startswith("<"):
+                return token
+    return ""
+
+
+def _deepseek_wallet_amount(wallets, currency="CNY"):
+    """钱包列表里指定币种的余额之和（balance 为十进制字符串）。"""
+    total = 0.0
+    if not isinstance(wallets, list):
+        return total
+    for wallet in wallets:
+        if not isinstance(wallet, dict):
+            continue
+        if wallet.get("currency") not in (None, "", currency):
+            continue
+        raw = wallet.get("balance")
+        if isinstance(raw, bool):
+            continue
+        try:
+            amount = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(amount):
+            total += amount
+    return total
+
+
+def fetch_deepseek_balance():
+    """读取 DeepSeek 平台账户余额（元）。
+
+    GET get_user_summary，请求头 x-dsh-auth-token = DSH 登录态 token；
+    接口对缺浏览器 UA 的请求会回 429，故带上常规 UA。返回：
+    - `{"balance": 可用总额, "normal": 充值余额, "bonus": 赠送余额}`；
+    - `{"balance": None}` 表示**未接入**（DSH 未登录、找不到凭据）——
+      这是配置状态而非故障，槽位保持挂载并显示 `--`；
+    - `None` 表示接口/网络失败（计入无响应，连续 DEAD_AFTER 轮摘牌）。"""
+    token = _deepseek_token()
+    if not token:
+        print("DeepSeek 余额: 未找到 DSH 账户凭据（DSH_HOME/.credentials.yaml）")
+        return {"balance": None}
+    req = Request(DEEPSEEK_BALANCE_URL, headers={
+        "x-dsh-auth-token": token,
+        "accept": "application/json",
+        "x-client-bundle-id": "",
+        "x-client-locale": "zh_CN",
+        "x-client-timezone-offset": "28800",
+        "user-agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 Chrome/143 Safari/537.36"),
+    })
+    try:
+        with _OPENER.open(req, timeout=15) as resp:
+            raw = resp.read(DEEPSEEK_BALANCE_MAX_BYTES + 1)
+        if len(raw) > DEEPSEEK_BALANCE_MAX_BYTES:
+            print("DeepSeek 余额接口响应过大，已忽略")
+            return None
+        body = json.loads(raw.decode("utf-8"))
+    except (URLError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # 不带 token/头的详情，异常文本只含 URL 与网络原因
+        print(f"DeepSeek 余额接口错误: {exc}")
+        return None
+    if not isinstance(body, dict):
+        print("DeepSeek 余额接口返回格式异常")
+        return None
+    if body.get("code") not in (0, None):
+        print(f"DeepSeek 余额接口业务失败: {body.get('msg') or str(body)[:150]}")
+        return None
+    data = body.get("data")
+    biz = data.get("biz_data") if isinstance(data, dict) else None
+    if not isinstance(biz, dict):
+        print(f"DeepSeek 余额接口无数据: {body.get('msg') or str(body)[:150]}")
+        return None
+    normal_wallets = biz.get("normal_wallets")
+    bonus_wallets = biz.get("bonus_wallets")
+    if not isinstance(normal_wallets, list) and not isinstance(bonus_wallets, list):
+        print("DeepSeek 余额响应缺少钱包数据")
+        return None
+    normal = _deepseek_wallet_amount(normal_wallets)
+    bonus = _deepseek_wallet_amount(bonus_wallets)
+    return {"balance": normal + bonus, "normal": normal, "bonus": bonus}
 
 
 # ── Codex 用量（第三方中转的 GPT 订阅）────────────────────────────────
@@ -677,6 +822,90 @@ def fetch_codex_usage(home=CODEX_HOME, source="codex"):
     except (json.JSONDecodeError, ValueError, TypeError) as exc:
         print(f"Codex 用量错误: {exc}")
         return None
+
+
+# ── 043 只读监控的配额快照（无凭据、多来源、原子写）─────────────────
+# 043-agent-model-tiering/monitor.py 以 --quota-snapshot 只读消费这份文件：
+# 消费端逐来源按各自 fetched_at 判过期，所以某源本轮没抓到时保留旧条目
+# （旧 fetched_at 原样保留），失败轮绝不伪装成新读数。快照只含展示口径
+# 百分比与时间戳，永不含凭据、不换算原始 token。路径跨项目硬编码
+# （两仓库无相对关系，不从 __file__ 派生）。
+QUOTA_SNAPSHOT_PATH = Path(
+    r"E:\GIT_Space\ZCode\043-agent-model-tiering\_ops\quota_snapshot.json")
+QUOTA_UNIT_GLM = "plan quota percentage"   # GLM 展示口径：套餐额度百分比
+QUOTA_UNIT_GPT = "weekly USD percentage"   # Codex 展示口径：周 USD 预算百分比
+
+
+def quota_snapshot_entry(source, unit, remaining_percent, reset_at_ts=None, now=None):
+    """单来源快照条目：仅接受可信的 0–100 百分比，非法读数不写。"""
+    if isinstance(remaining_percent, bool):
+        return None
+    try:
+        remaining = float(remaining_percent)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(remaining) or not 0 <= remaining <= 100:
+        return None
+    try:
+        reset_at = int(reset_at_ts) if reset_at_ts and math.isfinite(float(reset_at_ts)) else None
+    except (TypeError, ValueError, OverflowError):
+        reset_at = None
+    return {
+        "source": source,
+        "unit": unit,
+        "remaining_percent": round(remaining, 2),
+        "fetched_at": int(time.time()) if now is None else int(now),
+        "reset_at": reset_at,
+        "status": "ok",
+    }
+
+
+def write_quota_snapshot(path, updates):
+    """合并写 043 配额快照：updates 为 {来源名: 条目或 None}。
+
+    值为 None 表示该来源本轮没抓到——不碰旧条目，旧 fetched_at 原样保留
+    （消费端的过期判断因此不会被失败轮伪装成新鲜读数）。先写同目录临时
+    文件再 os.replace 原子替换，读到半截文件的概率为零；旧文件缺失/坏
+    JSON 时按本轮可得来源重建。只写百分比与时间戳，永不写凭据；异常向
+    上抛，由调用方按类别留痕。"""
+    valid_updates = {name: entry for name, entry in updates.items() if entry is not None}
+    if not valid_updates:
+        return None
+    data = {"schema_version": 1, "sources": {}}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            old = json.load(fh)
+        if isinstance(old, dict) and isinstance(old.get("sources"), dict):
+            data["sources"] = {name: entry for name, entry in old["sources"].items()
+                               if isinstance(entry, dict)}
+    except (OSError, ValueError):
+        pass  # 无旧文件或旧文件坏：快照从本轮可得来源重建
+    data["sources"].update(valid_updates)
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp-%d" % os.getpid())
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return data
+
+
+def _update_quota_snapshot(updates):
+    """成功刷新后顺手更新 043 快照；写失败只按异常类别留痕一行，
+    绝不影响 GUI、绝不打印请求响应或凭据（快照本身也不含凭据）。"""
+    if not any(entry is not None for entry in updates.values()):
+        return
+    try:
+        write_quota_snapshot(QUOTA_SNAPSHOT_PATH, updates)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"043 配额快照写入失败: {type(exc).__name__}")
 
 
 # ── MiMo 用量（本机账本为主，远端端点可选）──────────────────────────
@@ -1450,13 +1679,13 @@ def _load_font(candidates, size, weight=None):
     return _FONT_CACHE[key]
 
 
-# ── UI 规格（紧凑状态轨：品牌图标 + 短期额度 / 周预算 / 番茄阶段圆环）──
+# ── UI 规格（紧凑状态轨：品牌图标 + 短期额度 / 周预算 / 账户余额 / 番茄阶段圆环）──
 WIDGET_W = 44
 RAIL_RADIUS = WIDGET_W // 2
 # 槽位规格单一来源：key 列表 + 槽距推导中心 y，其余（hover 命中分界 /
 # 百分比文字顶 / 总高）全部由它推导——加槽只改这一处，不再五处同步。
 # Codex 多账号（~/.codex-<slug>）各占一槽，位置固定不互换。
-# MiMo 排在各 LLM 源之后、番茄钟之前：上段全是额度源，下段是时间源。
+# DeepSeek 余额排在各额度源末尾、番茄钟之前：上段全是额度/余额源，下段是时间源。
 #
 # 暂时停用的源：既不进状态轨，也不参与周期刷新与闲忙通知。停用 ≠ 故障摘牌
 # ——摘牌仍会周期探测、成功一次就复活并刷日志；这里是彻底关掉。需要停用某个
@@ -1466,7 +1695,7 @@ DISABLED_SOURCES = ("codex:bili", "mimo")
 _SLOT_KEYS = (["glm"]
               + ["codex" if not slug else f"codex:{slug}"
                  for slug, _ in CODEX_PROFILES]
-              + ["mimo", "pomo"])
+              + ["deepseek", "mimo", "pomo"])
 SLOT_LAYOUT = tuple(k for k in _SLOT_KEYS if k not in DISABLED_SOURCES)
 
 
@@ -1504,6 +1733,11 @@ FOCUS_COLOR = (191, 90, 242, 255)   # Apple 专注紫：工作阶段
 REST_COLOR = (100, 210, 255, 255)   # teal：休息阶段
 OFF_COLOR = (142, 142, 147, 255)    # iOS systemGray：非工作时段（待机/午休/下班/假日）
 YELLOW = (255, 214, 10, 255)        # iOS systemYellow：窗口重置倒计时填充
+DEEPSEEK_BLUE = (77, 107, 254, 255)  # DeepSeek 品牌蓝 #4D6BFE：正常环 / 详情数值
+# DeepSeek 图标底盘恒为品牌蓝（用户定稿）：只有外环随余额档位变色，
+# 图标本身不参与预警着色——先压深一档，白鲸鱼在 12px 下才有足够对比。
+DEEPSEEK_DISC = (52, 80, 232, 255)   # #3450E8
+GLM_TILE = (45, 45, 45, 255)         # GLM 黑白 Z 标的深色圆角方块（#2D2D2D）
 
 NUM_FONT = ("seguisb.ttf",)   # Segoe UI Semibold（详情面板数值）
 BOLD_FONT = ("segoeuib.ttf",)  # Segoe UI Bold（TOKEN 标签）
@@ -1538,6 +1772,58 @@ def _stage_color(stage):
     if stage == "rest":
         return REST_COLOR
     return OFF_COLOR
+
+
+def _deepseek_yuan(balance):
+    """余额（元）→ 轨道显示的整数元：四舍五入到整数（≥0.5 进位）。
+
+    分级与显示共用这一个整数，避免「显示 ¥50 却是红环」这类前后不一致。
+    """
+    return int(math.floor(max(0.0, float(balance)) + 0.5))
+
+
+def _deepseek_level(balance):
+    """DeepSeek 余额档位：>¥50 normal / ¥5 < 余额 ≤ ¥50 yellow / ≤¥5 red。
+
+    None（无数据）返回 None；判定口径与轨道整数元一致。"""
+    if balance is None:
+        return None
+    try:
+        value = float(balance)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    yuan = _deepseek_yuan(value)
+    if yuan <= DEEPSEEK_DANGER_YUAN:
+        return "red"
+    if yuan <= DEEPSEEK_WARN_YUAN:
+        return "yellow"
+    return "normal"
+
+
+_DEEPSEEK_LEVEL_COLORS = {"normal": DEEPSEEK_BLUE, "yellow": YELLOW, "red": RED}
+_DEEPSEEK_LEVEL_LABELS = {"normal": "正常",
+                          "yellow": "亮黄色预警",
+                          "red": "亮红色预警"}
+
+
+def _deepseek_ring_color(balance):
+    """余额档位 → 状态环颜色；无数据时用品牌蓝（轨道走虚线）。"""
+    return _DEEPSEEK_LEVEL_COLORS.get(_deepseek_level(balance), DEEPSEEK_BLUE)
+
+
+def _fmt_deepseek_short(balance):
+    """轨道余额短标签：整数元（¥306 / ¥50 / ¥5）；无数据显示 --。"""
+    if balance is None:
+        return "--"
+    try:
+        value = float(balance)
+    except (TypeError, ValueError):
+        return "--"
+    if not math.isfinite(value):
+        return "--"
+    return f"¥{_deepseek_yuan(value)}"
 
 
 def _draw_tracked(d, cx, y_top, text, font, tracking, fill):
@@ -1617,20 +1903,67 @@ def _draw_ring(d, img, cx, cy, radius, stroke, frac, color, no_data=False):
 
 
 def _draw_glm_mark(d, cx, cy, size):
-    """GLM 的深蓝晶体标记：角形轮廓配合两道切面。"""
-    half = size / 2
-    points = [
-        (cx, cy - half), (cx + half * 0.82, cy - half * 0.22),
-        (cx + half * 0.46, cy + half), (cx - half * 0.63, cy + half * 0.42),
-        (cx - half * 0.78, cy - half * 0.36),
-    ]
-    width = max(2, round(size * 0.17))
-    d.line(points + [points[0]], fill=(219, 237, 255, 255), width=width, joint="curve")
-    d.line([points[0], (cx + half * 0.46, cy + half)],
-           fill=(147, 199, 250, 255), width=width)
-    d.line([(cx - half * 0.78, cy - half * 0.36),
-            (cx + half * 0.82, cy - half * 0.22)],
-           fill=(147, 199, 250, 255), width=max(1, width - 1))
+    """GLM 黑白标（v1.51）：深色圆角方块底盘 + 白色 Z 字标，自成一体。
+
+    形体取 z.ai 官方 logo：顶横杠 + 梯形斜向主干 + 右下折钩，三块白色
+    形状拼出一个 Z。底盘由本函数自带（不再叠蓝色圆盘），12px 下黑方块
+    藏在深色状态轨里只留白 Z，与蓝底白鲸鱼 / 洋红底盘形成区分。"""
+    hs = size * 0.70                       # 方块半边长：2×8.4px，留在环内
+    tile_r = hs * 0.32
+    d.rounded_rectangle([cx - hs, cy - hs, cx + hs, cy + hs],
+                        radius=tile_r, fill=GLM_TILE)
+
+    def X(u):
+        return cx + u * hs
+
+    def Y(v):
+        return cy + v * hs
+
+    white = (255, 255, 255, 255)
+    # 顶横杠
+    d.polygon([(X(-0.74), Y(-0.68)), (X(0.08), Y(-0.68)),
+               (X(0.34), Y(-0.42)), (X(-0.74), Y(-0.42))], fill=white)
+    # 斜向主干：上沿从顶杠右侧接出，向下切到右下角，左缘外扩成梯形
+    d.polygon([(X(0.10), Y(-0.68)), (X(0.58), Y(-0.68)),
+               (X(-0.10), Y(0.58)), (X(-0.58), Y(0.58))], fill=white)
+    # 右下折钩
+    d.polygon([(X(-0.20), Y(0.36)), (X(0.54), Y(0.36)),
+               (X(0.72), Y(0.62)), (X(-0.20), Y(0.62))], fill=white)
+
+
+_WHALE_MASK = None  # 懒加载缓存：None=未加载；False=加载失败（避免反复读盘报错）
+_WHALE_MASK_LOCK = threading.Lock()
+
+
+def _deepseek_whale_mask():
+    """DeepSeek 白鲸鱼 glyph（assets/deepseek-whale.png，透明底 RGBA）。
+
+    资源缺失时返回 None，图标底盘照常绘制（只少鲸鱼），不影响读数。"""
+    global _WHALE_MASK
+    with _WHALE_MASK_LOCK:
+        if _WHALE_MASK is None:
+            path = Path(__file__).resolve().parent / "assets" / "deepseek-whale.png"
+            try:
+                with Image.open(path) as im:
+                    _WHALE_MASK = im.convert("RGBA")
+            except (OSError, ValueError) as exc:
+                print(f"DeepSeek 图标资源加载失败: {exc}")
+                _WHALE_MASK = False
+    return _WHALE_MASK or None
+
+
+def _draw_deepseek_mark(img, cx, cy, size):
+    """DeepSeek 白鲸鱼剪影：蓝色底盘由 _draw_icon_disc 画，鲸鱼恒为白色。
+
+    鲸鱼素材宽高比约 1.33:1（横卧），按图标尺寸等比缩放后居中 alpha 合成。"""
+    whale = _deepseek_whale_mask()
+    if whale is None:
+        return
+    ww = max(1, int(round(size * 14.0 / 12.0)))
+    wh = max(1, int(round(ww * whale.height / whale.width)))
+    glyph = whale.resize((ww, wh), Image.LANCZOS)
+    img.alpha_composite(glyph, (int(round(cx - ww / 2)),
+                                int(round(cy - wh / 2))))
 
 
 def _draw_codex_mark(d, cx, cy, size):
@@ -1740,10 +2073,13 @@ def _draw_activity_overlay(img, cx, cy, radius, state, now):
 
 def create_widget_image(values, pomo, dim, activity=None, glass=False,
                         slots=None):
-    """生成窄幅状态轨：GLM、Codex（可多账号）、MiMo 与番茄阶段图标圆环。
+    """生成窄幅状态轨：GLM、Codex（可多账号）、DeepSeek、MiMo 与番茄阶段图标。
 
     主轨只呈现各源最关键的一格读数（GLM 短期额度、Codex 周预算、
-    当前番茄阶段）；重置、周/月额度和精确读数保留在 hover 详情面板中。
+    DeepSeek 余额档位、当前番茄阶段）；重置、周/月额度和精确读数保留在
+    hover 详情面板中。**DeepSeek 例外（v1.51）**：圆环画满环、颜色按余额
+    档位（>¥50 蓝 / ¥5–50 黄 / ≤¥5 红），环下写整数元，不再是百分比；
+    图标蓝底白鲸鱼恒不变色。
     **MiMo 槽是例外（v1.45）**：不显示任何用量，只画图标 + 暗色轨道 +
     柔光呼吸灯（会话闲忙指示）。activity 给出各额度源的
     会话闲忙态叠加。
@@ -1767,12 +2103,14 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
     now = time.time()
     pct_font = _load_font(NUM_FONT, 11 * s)
 
-    def draw_percentage(y, value):
-        text = "--" if value is None else f"{max(0, min(100, value)):.0f}%"
-        color = TEXT_DIM if value is None else TEXT_SUB
+    def draw_text(y, text, color):
         bbox = d.textbbox((0, 0), text, font=pct_font)
         d.text((cx - (bbox[2] - bbox[0]) / 2 - bbox[0], y * s - bbox[1]),
                text, font=pct_font, fill=color)
+
+    def draw_percentage(y, value):
+        text = "--" if value is None else f"{max(0, min(100, value)):.0f}%"
+        draw_text(y, text, TEXT_DIM if value is None else TEXT_SUB)
 
     def draw_no_data_dash(cy):
         d.line([(cx - glyph_size * 0.28, cy), (cx + glyph_size * 0.28, cy)],
@@ -1780,6 +2118,20 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
 
     for i, key in enumerate(keys):
         cy = specs[i][1] * s
+        if key == "deepseek":
+            # v1.51：满环按余额档位着色；图标蓝盘白鲸鱼不随预警变色，环下写整数元
+            balance = values.get("deepseek")
+            if balance is None:
+                _draw_ring(d, img, cx, cy, radius, stroke, 0.0,
+                           DEEPSEEK_BLUE, no_data=True)
+            else:
+                _draw_ring(d, img, cx, cy, radius, stroke, 1.0,
+                           _deepseek_ring_color(balance))
+            _draw_icon_disc(d, cx, cy, glyph_size * 0.75, DEEPSEEK_DISC)
+            _draw_deepseek_mark(img, cx, cy, glyph_size)
+            draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
+                      TEXT_DIM if balance is None else TEXT_SUB)
+            continue
         if key == "mimo":
             # v1.45：MiMo 槽只做**会话活跃指示**，不显示任何用量——橙盘 + 图标
             # + 柔光呼吸灯（忙=白色呼吸、等你输入=琥珀脉冲），环只画暗色轨道
@@ -1801,25 +2153,18 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
             continue
 
         remaining = values.get(key)
-        if key == "glm":
-            ring_color, disc_color = GLM_BLUE, GLM_BLUE
-        else:  # codex 及各 slug 账号
-            ring_color, disc_color = CODEX_MAGENTA, CODEX_DISC
+        ring_color = GLM_BLUE if key == "glm" else CODEX_MAGENTA
         _draw_ring(d, img, cx, cy, radius, stroke,
                    0 if remaining is None else remaining / 100,
                    ring_color, no_data=remaining is None)
-        if remaining is None:
-            if key != "glm":  # GLM 加载态默认满电，无数据横线只用于其余源
-                draw_no_data_dash(cy)
-            else:
-                _draw_icon_disc(d, cx, cy, glyph_size * 0.75, disc_color)
-                _draw_glm_mark(d, cx, cy, glyph_size)
+        if key == "glm":
+            # v1.51：GLM 换成黑白 Z 标，底盘由标记函数自带（黑方块），不画蓝盘
+            _draw_glm_mark(d, cx, cy, glyph_size)
+        elif remaining is None:
+            draw_no_data_dash(cy)
         else:
-            _draw_icon_disc(d, cx, cy, glyph_size * 0.75, disc_color)
-            if key == "glm":
-                _draw_glm_mark(d, cx, cy, glyph_size)
-            else:
-                _draw_codex_mark(d, cx, cy, glyph_size)
+            _draw_icon_disc(d, cx, cy, glyph_size * 0.75, CODEX_DISC)
+            _draw_codex_mark(d, cx, cy, glyph_size)
         _draw_quota_badge(d, cx, cy, radius, remaining)
         _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
         draw_percentage(specs[i][1] + 19, remaining)
@@ -1875,6 +2220,7 @@ def create_detail_image(info, target, glass=False):
         hours, remainder = divmod(left, 3600)
         return f"重置 {hours}h{remainder // 60:02d}m"
 
+    line_two_color = TEXT_DIM       # DeepSeek 卡第二行按档位着色，其余卡保持暗灰
     if target == "glm":
         value = info["glm_remaining"]
         title, accent = "GLM 用量", GLM_BLUE
@@ -1904,6 +2250,23 @@ def create_detail_image(info, target, glass=False):
             reset = f"{days}天{rem // 3600}h"
         line_two = (f"{reset} · 今日 ${today:.1f}"
                     if today is not None else reset)
+    elif target == "deepseek":
+        # v1.51：主数值是精确到分的账户余额（元），配行报赠送余额与档位；
+        # 与大屏数值不染预警色（用户定稿：只有轨道外环变色），此处仅状态词着色。
+        value = info.get("deepseek_balance")
+        title, accent = "DeepSeek 余额", DEEPSEEK_BLUE
+        bonus = info.get("deepseek_bonus") or 0.0
+        line_one = "充值余额" if bonus <= 0 else f"含赠送 ¥{bonus:.2f}"
+        level = _deepseek_level(value)
+        line_two = ("等待同步" if level is None
+                    else _DEEPSEEK_LEVEL_LABELS.get(level, "正常"))
+        if level == "yellow":
+            line_two_color = YELLOW
+        elif level == "red":
+            line_two_color = RED
+        elif level == "normal":
+            line_two_color = DEEPSEEK_BLUE
+        meta_x = 84
     elif target == "mimo":
         # v1.45：MiMo 不显示任何用量，详情卡只报会话状态（与呼吸灯同一语义）
         state = info.get("mimo_activity")
@@ -1920,9 +2283,13 @@ def create_detail_image(info, target, glass=False):
         meta_x = 84
 
     title_font = _load_font(ZH_FONT, 10 * s, ZH_WEIGHT)
-    # value 可能是剩余百分比（数字，Segoe 等宽步进），也可能是 MiMo 的会话
+    # value 可能是余额（元，两位小数）、剩余百分比，也可能是 MiMo 的会话
     # 状态词（中文，必须换中文字体——Segoe 没有 CJK 字形，会画成空白）
-    if isinstance(value, str):
+    if target == "deepseek":
+        value_font = _load_font(NUM_FONT, 22 * s)
+        value_text = ("¥--" if value is None
+                      else f"¥{max(0.0, float(value)):.2f}")
+    elif isinstance(value, str):
         value_font = _load_font(ZH_FONT, 22 * s, ZH_WEIGHT)
         value_text = value
     elif value is None:
@@ -1932,11 +2299,20 @@ def create_detail_image(info, target, glass=False):
         value_font = _load_font(NUM_FONT, 22 * s)
         value_text = f"{max(0, min(100, value)):.0f}%"
     meta_font = _load_font(ZH_FONT, 9 * s, ZH_WEIGHT)
+    if target == "deepseek":
+        # 金额列比百分比宽：按实际文本宽度右移配行起点，长余额不压配文；
+        # 极长余额再缩一号字号（罕见，兜底防溢出 168px 卡宽）
+        value_w = d.textlength(value_text, font=value_font) / s
+        meta_x = max(meta_x, 12 + value_w + 8)
+        if meta_x > 108:
+            value_font = _load_font(NUM_FONT, 18 * s)
+            value_w = d.textlength(value_text, font=value_font) / s
+            meta_x = max(84, 12 + value_w + 8)
     d.text((12 * s, 8 * s), title, font=title_font, fill=TEXT_SUB)
     d.text((12 * s, 25 * s), value_text, font=value_font,
            fill=TEXT_DIM if value is None else accent)
     d.text((meta_x * s, 23 * s), line_one, font=meta_font, fill=TEXT_SUB)
-    d.text((meta_x * s, 40 * s), line_two, font=meta_font, fill=TEXT_DIM)
+    d.text((meta_x * s, 40 * s), line_two, font=meta_font, fill=line_two_color)
 
     if info.get("pinned"):
         # 钉住标记：右上角小圆点（再点一次面板解除）
@@ -2110,6 +2486,43 @@ def monitor_rect_at_point(px, py):
     return _hmon_rect(hmon)
 
 
+_MONITORINFOF_PRIMARY = 0x1
+
+
+def primary_monitor_rect():
+    """主显示器（带 MONITORINFOF_PRIMARY 的那块）矩形；失败返回 None。
+
+    窗口默认落点取它而不是「鼠标所在屏」：多屏/远控虚拟屏/拔插后的幽灵屏
+    常把光标留在副屏或屏外，首次启动贴到那儿就等于屏幕上看不见（v1.49 修的
+    就是这个——旧行为是贴光标所在屏右缘，实测落在了第二块屏上）。"""
+    user32 = ctypes.windll.user32
+    found = []
+
+    def _cb(hmon, hdc, lprect, data):
+        mi = _MONITORINFO()
+        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+        if (user32.GetMonitorInfoW(ctypes.c_void_p(hmon), ctypes.byref(mi))
+                and mi.dwFlags & _MONITORINFOF_PRIMARY):
+            found.append(tuple(mi.rcMonitor))
+            return 0        # 找到主屏即停止枚举
+        return 1
+
+    proc = ctypes.WINFUNCTYPE(
+        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p)(_cb)
+    user32.EnumDisplayMonitors(None, None, proc, None)
+    return found[0] if found else None
+
+
+def dock_pos_on(rect, win_w, win_h):
+    """一屏矩形 → 右缘停靠位（悬空 8px、竖直居中）。
+
+    首启默认落点用它，算式只留这一处：默认落点与隐藏态归位若各写一份，
+    迟早会有一处先改、另一处还按旧值算。"""
+    return (rect[2] - win_w - 8,
+            rect[1] + (rect[3] - rect[1] - win_h) // 2)
+
+
 # ── 悬浮窗口 ─────────────────────────────────────────────────────────
 class GLMWidget:
     def __init__(self):
@@ -2118,16 +2531,17 @@ class GLMWidget:
         self.root.attributes("-topmost", True)  # 置顶
 
         # 窗口尺寸 & 位置：优先恢复上次停靠位置与侧别（ui_state.json，所在屏
-        # 已拔则丢弃），首次启动贴「鼠标所在屏」右缘（悬空 8px、竖直居中）
+        # 已拔则丢弃）；首启 / 记忆位置失效时贴「主显示器」右缘（悬空 8px、
+        # 竖直居中）——不跟光标所在屏走，副屏/虚拟屏上光标会把卡片带出视野
         self._win_w, self._win_h = WIDGET_W, WIDGET_H
         persisted = self._load_state()
         x, y, self._side = self._restore_pos(persisted)
         if x is None:
-            rect = (monitor_rect_at_point(*self.root.winfo_pointerxy())
+            rect = (primary_monitor_rect()
+                    or monitor_rect_at_point(*self.root.winfo_pointerxy())
                     or (0, 0, self.root.winfo_screenwidth(),
                         self.root.winfo_screenheight()))
-            x = rect[2] - self._win_w - 8
-            y = rect[1] + (rect[3] - rect[1] - self._win_h) // 2
+            x, y = dock_pos_on(rect, self._win_w, self._win_h)
         self.root.geometry(f"{self._win_w}x{self._win_h}+{x}+{y}")
 
         # 确保窗口已创建，再设置分层窗口
@@ -2187,8 +2601,14 @@ class GLMWidget:
         glm_saved = saved.get("glm") or {}
         self._token_remaining = glm_saved.get("remaining", 100)
         self._weekly_remaining = glm_saved.get("weekly", 100.0)
-        self._quota_reset_ts = (glm_saved.get("reset_ts", 0)
-                                if glm_saved.get("reset_ts", 0) > now else 0.0)
+        # reset_ts 可能是显式 null：短期窗口未启用时接口无 nextResetTime，
+        # _apply_glm_usage 旧写法曾把 None 落盘——get 的默认值只兜「键缺失」，
+        # 兜不住 null，`None > now` 直接 TypeError 崩溃。与 codex 同款
+        # 「值真值 + 比较」双保险：None / 过期一律归 0（无重置点）
+        glm_reset_ts = glm_saved.get("reset_ts")
+        self._quota_reset_ts = (glm_reset_ts
+                                if glm_reset_ts and glm_reset_ts > now
+                                else 0.0)
         codex_saved = saved.get("codex") or {}
         self._codex = {}
         for slug, _home in CODEX_PROFILES:
@@ -2204,13 +2624,22 @@ class GLMWidget:
             }
         mimo_saved = saved.get("mimo") or {}
         self._mimo_remaining = mimo_saved.get("remaining")
-        self._mimo_reset_ts = (mimo_saved.get("reset_ts", 0)
-                               if mimo_saved.get("reset_ts", 0) > now else 0.0)
+        # 同 glm 的 null 防御：显式 null 不走 get 默认值
+        mimo_reset_ts = mimo_saved.get("reset_ts")
+        self._mimo_reset_ts = (mimo_reset_ts
+                               if mimo_reset_ts and mimo_reset_ts > now
+                               else 0.0)
         self._mimo_monthly_remaining = mimo_saved.get("monthly")
         self._mimo_plan = mimo_saved.get("plan")
         self._mimo_used_tokens = mimo_saved.get("used")
         self._mimo_budget = mimo_saved.get("budget")
         self._mimo_baseline_used = mimo_saved.get("baseline")
+        # DeepSeek 账户余额（元）：三项一起恢复，首个刷新周期内被真实数据替换
+        deepseek_saved = saved.get("deepseek") or {}
+        self._deepseek_balance = deepseek_saved.get("balance")
+        self._deepseek_normal = deepseek_saved.get("normal")
+        self._deepseek_bonus = deepseek_saved.get("bonus")
+        self._deepseek_alert = None   # 上次已提醒的档位（None=未提醒，防重复弹窗）
         self._pomo = _pomo_state()
         self._dim = 0.0           # 番茄钟闪烁调光系数 0~1（正弦淡出）
         self._blinking = False
@@ -2365,6 +2794,11 @@ class GLMWidget:
                     "used": self._mimo_used_tokens,
                     "budget": self._mimo_budget,
                     "baseline": self._mimo_baseline_used,
+                },
+                "deepseek": {
+                    "balance": self._deepseek_balance,
+                    "normal": self._deepseek_normal,
+                    "bonus": self._deepseek_bonus,
                 },
             },
         }
@@ -2781,6 +3215,9 @@ class GLMWidget:
             "codex_weekly_limit": (codex.get("weekly") or (0.0, 0.0))[1],
             "codex_reset_ts": codex.get("reset_ts", 0),
             "codex_today_cost": codex.get("today_cost"),
+            # v1.51：DeepSeek 余额卡（精确到分；档位词按颜色提示）
+            "deepseek_balance": self._deepseek_balance,
+            "deepseek_bonus": self._deepseek_bonus,
             # v1.45：MiMo 不显示用量，详情卡只报会话状态（与呼吸灯同一语义）
             "mimo_activity": self._activity.get("mimo"),
             "pomo_label": p["label"],
@@ -2805,6 +3242,7 @@ class GLMWidget:
         disp = self._disp
         values = {
             "glm": disp.get("glm", self._token_remaining),
+            "deepseek": self._deepseek_balance,
         }
         for slug, c in self._codex.items():
             key = "codex" if not slug else f"codex:{slug}"
@@ -2857,6 +3295,16 @@ class GLMWidget:
                 parts.append(f"{name} 今日已用: ${c['today_cost']:.2f}{daily}")
             if c["monthly"] is not None:
                 parts.append(f"{name} 月额度剩余: {c['monthly']:.0f}%")
+        if "deepseek" in self._dead:
+            parts.append("DeepSeek 余额: API 无响应，图标已暂时摘除（恢复后自动回归）")
+        elif self._deepseek_balance is None:
+            parts.append("DeepSeek 余额: 无数据（未找到 DSH 账户凭据 / 接口失败）")
+        else:
+            parts.append(
+                f"DeepSeek 余额: ¥{self._deepseek_balance:.2f}"
+                f"（充值 ¥{(self._deepseek_normal or 0.0):.2f}"
+                f" + 赠送 ¥{(self._deepseek_bonus or 0.0):.2f}，"
+                f"{_DEEPSEEK_LEVEL_LABELS.get(_deepseek_level(self._deepseek_balance), '--')}）")
         # v1.45：MiMo 不显示用量，tooltip 只报会话状态
         _mimo_states = {"busy": "忙", "blocked": "等待输入", "idle": "空闲"}
         parts.append("MiMo: 会话"
@@ -2969,6 +3417,8 @@ class GLMWidget:
         for key in ("glm",):
             if key not in DISABLED_SOURCES:
                 self._refresh_source(key, schedule=False)
+        if "deepseek" not in DISABLED_SOURCES:
+            self._refresh_source("deepseek", schedule=False)
         for slug, home in CODEX_PROFILES:
             key = self._codex_key(slug)
             if key not in DISABLED_SOURCES:
@@ -2981,6 +3431,9 @@ class GLMWidget:
         扫描线程驱动，不需要刷新）。"""
         if key == "glm":
             self._spawn_fetch("glm", fetch_usage, self._apply_glm_usage)
+        elif key == "deepseek":
+            self._spawn_fetch("deepseek", fetch_deepseek_balance,
+                              self._apply_deepseek_balance)
         elif key and key.startswith("codex"):
             slug = key.split(":", 1)[1] if ":" in key else ""
             home = dict(CODEX_PROFILES).get(slug)
@@ -3028,13 +3481,27 @@ class GLMWidget:
             if short_term_pct is not None:
                 self._token_remaining = min(max(100 - short_term_pct, 0), 100)
                 self._set_targets(glm=self._token_remaining)
-                self._quota_reset_ts = result.get("short_term_reset_ts", 0)
+                # None → 0 源头拦截：接口无 nextResetTime 时落盘 null 会让
+                # 下次启动的读数恢复 TypeError 崩溃（v1.50 修的就是这个环）
+                self._quota_reset_ts = result.get("short_term_reset_ts") or 0
                 self._check_alert("glm", "GLM 短期", self._token_remaining)
 
             weekly_pct = result.get("weekly_percentage")
             if weekly_pct is not None:
                 self._weekly_remaining = min(max(100 - weekly_pct, 0), 100)
             self._save_state(throttle=True)
+            # 043 快照：抓到值的窗口才更新条目，没抓到的保留旧 fetched_at；
+            # 5h 重置点与黄色倒计时条同一来源，0（不可靠）归 null
+            _update_quota_snapshot({
+                "glm_5h": (quota_snapshot_entry(
+                    "glm", QUOTA_UNIT_GLM, self._token_remaining,
+                    reset_at_ts=self._quota_reset_ts or None)
+                    if short_term_pct is not None else None),
+                "glm_week": (quota_snapshot_entry(
+                    "glm", QUOTA_UNIT_GLM, self._weekly_remaining,
+                    reset_at_ts=result.get("weekly_reset_ts"))
+                    if weekly_pct is not None else None),
+            })
         self._render()
 
     def _apply_mimo_usage(self, mimo):
@@ -3063,6 +3530,28 @@ class GLMWidget:
             self._save_state(throttle=True)
         self._render()
 
+    def _apply_deepseek_balance(self, balance):
+        """UI 线程应用 DeepSeek 账户余额；接口失败保持既有读数（不伪造 0）。
+
+        三种落地：`{"balance": None}` = DSH 未登录/无凭据（配置状态，保持
+        挂载显示 `--`，不计失败）；dict 带数值 = 正常落地并触发一次档位
+        告警（充值回升后自动复位）；None = 接口失败，计入无响应探测。"""
+        self._last_refresh = datetime.now().strftime("%H:%M:%S")
+        self._note_fetch_result("deepseek", balance is not None)
+        if balance and balance.get("balance") is not None:
+            self._deepseek_balance = float(balance["balance"])
+            self._deepseek_normal = float(balance.get("normal") or 0.0)
+            self._deepseek_bonus = float(balance.get("bonus") or 0.0)
+            level = _deepseek_level(self._deepseek_balance)
+            if level in ("yellow", "red") and level != self._deepseek_alert:
+                name = ("DeepSeek 余额不足" if level == "red"
+                        else "DeepSeek 余额偏低")
+                notify_windows(name, f"当前余额 ¥{self._deepseek_balance:.2f}，"
+                                     f"{_DEEPSEEK_LEVEL_LABELS[level]}")
+            self._deepseek_alert = level
+            self._save_state(throttle=True)
+        self._render()
+
     def _apply_codex_usage(self, codex, slug=""):
         """UI 线程应用 Codex 抓取结果；失败时保持既有读数，从未有过数据
         则保持 None（虚线空环，不伪造读数）。slug 区分多账号。"""
@@ -3080,6 +3569,11 @@ class GLMWidget:
             name = "Codex 周预算" if not slug else f"Codex·{slug} 周预算"
             self._check_alert(self._codex_key(slug), name, c["remaining"])
             self._save_state(throttle=True)
+            # 043 快照：只记默认账号（gpt_week），停用的 codex:bili 不进快照
+            if not slug and c["remaining"] is not None:
+                _update_quota_snapshot({"gpt_week": quota_snapshot_entry(
+                    "codex", QUOTA_UNIT_GPT, c["remaining"],
+                    reset_at_ts=c["reset_ts"] or None)})
         self._render()
 
     def _schedule(self):
