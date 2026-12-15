@@ -6,6 +6,11 @@ Win11 Acrylic 真毛玻璃状态轨：GLM 黑白 Z 标、Codex 洋红终端符�
 拖到任意屏松手就近贴边（左/右缘皆可，跨屏生效），悬停从停靠侧对缘展开
 详情面板，空闲时自动缩成停靠侧 6px 水位式番茄进度条（满格齐顶、随剩余
 时间自上而下回落）。
+
+【启动需求 · 默认主屏】启动（含开机自启/异常重启）默认运行在 Windows 主显示器：
+只有仍落在主显示器（MONITORINFOF_PRIMARY）上的位置记忆才恢复；首启、记忆在
+副屏、屏已拔掉或布局变化时一律取主屏右缘默认落点（悬空 8px、竖直居中），
+不跟鼠标所在屏走。运行期仍可拖到任意屏并贴该屏边缘停靠，重启后回到主屏。
 """
 
 import ctypes
@@ -2442,6 +2447,10 @@ def _update_layered_window(hwnd, img):
 
 
 # ── 多屏显示器感知 ───────────────────────────────────────────────────
+# 【启动需求 · 默认主屏】启动默认落点 / 位置恢复只认 Windows 主显示器
+# （MONITORINFOF_PRIMARY）。首启、记忆位置在副屏、所在屏已拔掉/布局变化时，
+# 一律回主屏右缘默认落点 dock_pos_on(primary_monitor_rect(), ...)；不跟鼠标
+# 所在屏走。运行期仍可跨屏拖动并贴当前所在屏边缘停靠。
 # 贴边停靠/自动隐藏的边沿必须取「窗口当前所在显示器」的竖边，而非主屏宽度：
 # 卡片拖到右侧副屏后其坐标普遍大于主屏宽度，若仍按主屏判定，隐藏条件恒真、
 # 滑入目标却落在主屏边缘，卡片会在两块屏之间来回跳（v1.22 及之前的行为）。
@@ -2530,9 +2539,10 @@ class GLMWidget:
         self.root.overrideredirect(True)       # 无边框
         self.root.attributes("-topmost", True)  # 置顶
 
-        # 窗口尺寸 & 位置：优先恢复上次停靠位置与侧别（ui_state.json，所在屏
-        # 已拔则丢弃）；首启 / 记忆位置失效时贴「主显示器」右缘（悬空 8px、
-        # 竖直居中）——不跟光标所在屏走，副屏/虚拟屏上光标会把卡片带出视野
+        # 窗口尺寸 & 位置：启动只恢复仍在主显示器上的记忆位置与侧别
+        # （ui_state.json）；首启 / 记忆在主屏外 / 所在屏已拔时贴「主显示器」
+        # 右缘（悬空 8px、竖直居中）——重启默认回主屏，运行期仍可拖到任意屏
+        # 并贴该屏边缘停靠；不跟光标所在屏走，副屏/虚拟屏上光标会带偏卡片
         self._win_w, self._win_h = WIDGET_W, WIDGET_H
         persisted = self._load_state()
         x, y, self._side = self._restore_pos(persisted)
@@ -2816,9 +2826,12 @@ class GLMWidget:
             pass  # 状态写失败不影响运行
 
     def _restore_pos(self, persisted):
-        """读取上次位置与停靠侧；所在屏已不在线（拔掉/改布局）则返回
-        (None, None, "right") 走默认。旧版 ui_state.json 没有 side 字段，
-        按右停靠兼容（v1.24 及之前只有右缘贴边）"""
+        """读取上次位置与停靠侧；仅当记忆位置仍在「主显示器」上时恢复。
+
+        记忆位置在副屏（上次拖到副屏）、所在屏已拔掉/改布局时一律返回
+        (None, None, "right")，由调用方用主屏默认落点定位——启动默认回主屏。
+        旧版 ui_state.json 没有 side 字段，按右停靠兼容（v1.24 及之前只有
+        右缘贴边）。"""
         try:
             x, y = int(persisted["x"]), int(persisted["y"])
         except (KeyError, TypeError, ValueError):
@@ -2826,8 +2839,10 @@ class GLMWidget:
         side = persisted.get("side", "right")
         if side not in ("left", "right"):
             side = "right"
-        # 用窗口中心点校验：记忆位置必须落在一块当前在线的屏上
-        if monitor_rect_at_point(x + self._win_w // 2, y + self._win_h // 2):
+        # 用窗口中心点校验：记忆位置必须落在当前在线的主显示器上
+        rect = monitor_rect_at_point(x + self._win_w // 2, y + self._win_h // 2)
+        primary = primary_monitor_rect()
+        if rect and (primary is None or rect == primary):
             return x, y, side
         return None, None, "right"
 
