@@ -4,6 +4,8 @@ Win11 Acrylic 真毛玻璃状态轨：GLM 黑白 Z 标、Codex 洋红终端符�
 DeepSeek API 余额鲸鱼槽（v1.53，U 底敲键盘的鲸鱼宠物 + 最外围呼吸圈）、
 番茄沙漏五个图标槽位：圆环分别表示短期额度、Codex 周预算、DeepSeek 账户余额档位（满环）、
 DeepSeek API 余额档位（呼吸环）和当前番茄阶段剩余。
+v1.54：四个 LLM 槽外圈统一半径 15px / 线宽 1.8px；GLM、Codex 的 busy 呼吸灯
+改用与第 4 槽相同的 _draw_breath_ring（同周期同相位）；第 4 槽鲸鱼底盘缩到 18px。
 拖到任意屏松手就近贴边（左/右缘皆可，跨屏生效），悬停从停靠侧对缘展开
 详情面板，空闲时自动缩成停靠侧 6px 水位式番茄进度条（满格齐顶、随剩余
 时间自上而下回落）。
@@ -1853,16 +1855,18 @@ DEEPSEEK_DISC = (52, 80, 232, 255)   # #3450E8
 # 最外围一圈呼吸灯，颜色沿用余额档位（蓝/黄/红），周期与活动呼吸灯一致 2.4s。
 WHALE_U_TOP = (126, 92, 255)          # 底盘渐变上端 #7E5CFF
 WHALE_U_BOTTOM = (77, 107, 254)       # 底盘渐变下端 #4D6BFE
-WHALE_API_TILE_SIDE = 22             # 底盘边长（1×，让出最外围呼吸圈）
-WHALE_API_TILE_RADIUS = 7            # 底盘圆角（1×）
-WHALE_API_TILE_ALPHA = 95            # U 水印白色 alpha
-WHALE_API_TILE_U_SIZE = 18           # U 水印字号（1×）
-WHALE_API_TILE_U_DY = 3.6            # U 中心上移量（1×）
-WHALE_API_PET_HEIGHT = 15            # 鲸鱼宠物显示高度（1×）
-WHALE_API_PET_OFFSET_Y = 2.5         # 鲸鱼宠物中心下移量（1×）
+# v1.54：外径回到 15px + 细线 1.8px 后，整只鲸鱼按 22→18 等比缩小
+# （−18%），与其它 LLM 图标 18px 底盘同量级，环内留白 2.2→4.2px。
+WHALE_API_TILE_SIDE = 18              # 底盘边长（1×）
+WHALE_API_TILE_RADIUS = 5.7           # 底盘圆角（1×）
+WHALE_API_TILE_ALPHA = 95             # U 水印白色 alpha
+WHALE_API_TILE_U_SIZE = 14.7          # U 水印字号（1×）
+WHALE_API_TILE_U_DY = 2.95            # U 中心上移量（1×）
+WHALE_API_PET_HEIGHT = 12.3           # 鲸鱼宠物显示高度（1×）
+WHALE_API_PET_OFFSET_Y = 2.05         # 鲸鱼宠物中心下移量（1×）
 WHALE_API_BREATH_PERIOD = 2.4        # 外围呼吸圈周期（秒），同 _draw_activity_overlay
-WHALE_API_RING_RADIUS = 17.5         # 外围呼吸圈半径（1×，普通环 15）
-WHALE_API_RING_STROKE = 1.8          # 外围呼吸圈线宽（1×，普通环 3）
+WHALE_API_RING_RADIUS = 15.0         # v1.54: 与其它 LLM 槽统一外径（1×，原 17.5）
+WHALE_API_RING_STROKE = 1.8          # LLM 槽统一线宽（1×；番茄钟仍 3）
 WHALE_API_ASSET = Path(__file__).resolve().parent / "assets" / "deepseek-api-whale.png"
 GLM_TILE = (45, 45, 45, 255)         # GLM 黑白 Z 标的深色圆角方块（#2D2D2D）
 
@@ -2233,20 +2237,24 @@ def _draw_quota_badge(d, cx, cy, radius, remaining):
 
 
 def _draw_activity_overlay(img, cx, cy, radius, state, now):
-    """会话闲忙可视化 v1.33：busy 由「环内细弧旋转」改为**呼吸灯**——
-    整环冷白柔光以 2.4s 周期正弦起伏，环芯亮度与光晕强度同步呼吸，
-    待机指示灯观感；blocked 保持环外琥珀脉冲（1.6s），同样走柔光
-    管线。相位取墙钟，帧率无关。叠加在额度环之上，不改变额度语义。"""
-    s = SS
+    """会话闲忙可视化：busy 呼吸灯直接复用 _draw_breath_ring（v1.54）。
+
+    v1.54 起 busy 的冷白整环与第 4 槽（DeepSeek API 鲸鱼）余额呼吸环共用
+    同一套绘制：2.4s 周期、同一相位基准、环芯 alpha 55→255、柔光 0.6→2.8×。
+    blocked 仍是环外琥珀脉冲（1.6s）。叠加在额度环之上，不改额度语义。
+    """
     if state == "busy":
-        color, r, stroke, period = (222, 238, 255), radius, 2.2 * s, 2.4
-    elif state == "blocked":
-        color, r, stroke, period = ORANGE[:3], radius + 3.0 * s, 1.6 * s, 1.6
-    else:
+        _draw_breath_ring(img, cx, cy, radius,
+                          WHALE_API_RING_STROKE * SS,
+                          (222, 238, 255), now)
         return
+    if state != "blocked":
+        return
+    s = SS
+    color, r, stroke, period = ORANGE[:3], radius + 3.0 * s, 1.6 * s, 1.6
     amp = 0.5 + 0.5 * math.sin(2 * math.pi * now / period)
-    core_alpha = int(40 + (100 if state == "busy" else 110) * amp)
-    boost = 0.7 + (2.6 if state == "busy" else 2.4) * amp
+    core_alpha = int(40 + 110 * amp)
+    boost = 0.7 + 2.4 * amp
 
     margin = 6 * s
     half = r + margin
@@ -2266,11 +2274,11 @@ def _draw_activity_overlay(img, cx, cy, radius, state, now):
 
 def _draw_breath_ring(img, cx, cy, radius, stroke, color, now,
                       period=WHALE_API_BREATH_PERIOD):
-    """v1.53 鲸鱼 API 槽最外围呼吸圈：整圈同色，亮度+柔光随墙钟正弦呼吸。
+    """统一呼吸灯环（v1.53 用于 API 鲸鱼槽；v1.54 起 busy 活动灯也复用它）。
 
-    与 _draw_activity_overlay 的 busy 灯同一节奏（2.4s、相位取 now，帧率
-    无关）：环芯 alpha 55→255，柔光强度 0.6→2.8 倍。颜色由调用方按余额
-    档位给定（正常蓝 / 预警黄 / 危险红），只染这一圈，不动 U 底与鲸鱼。"""
+    整圈同色，亮度+柔光随墙钟正弦呼吸：2.4s 周期、相位取 now（帧率无关），
+    环芯 alpha 55→255，柔光强度 0.6→2.8 倍。颜色由调用方给定：API 按余额
+    档位（蓝/黄/红），busy 用冷白 (222,238,255)。"""
     s = SS
     amp = 0.5 + 0.5 * math.sin(2 * math.pi * now / period)
     core_alpha = int(55 + 200 * amp)
@@ -2317,6 +2325,9 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
 
     cx = cw / 2
     radius, stroke = 15 * s, 3 * s
+    # v1.54：LLM 槽外圈统一细线 1.8px（含 busy 呼吸环与 API 余额鲸鱼环）；
+    # 番茄钟不是 LLM，仍用 3px 粗环。
+    llm_stroke = int(round(WHALE_API_RING_STROKE * s))
     glyph_size = 12 * s
     activity = activity or {}
     if now is None:
@@ -2342,10 +2353,10 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
             # v1.51：满环按余额档位着色；图标蓝盘白鲸鱼不随预警变色，环下写整数元
             balance = values.get("deepseek")
             if balance is None:
-                _draw_ring(d, img, cx, cy, radius, stroke, 0.0,
+                _draw_ring(d, img, cx, cy, radius, llm_stroke, 0.0,
                            DEEPSEEK_BLUE, no_data=True)
             else:
-                _draw_ring(d, img, cx, cy, radius, stroke, 1.0,
+                _draw_ring(d, img, cx, cy, radius, llm_stroke, 1.0,
                            _deepseek_ring_color(balance))
             _draw_icon_disc(d, cx, cy, glyph_size * 0.75, DEEPSEEK_DISC)
             _draw_deepseek_mark(img, cx, cy, glyph_size)
@@ -2388,7 +2399,7 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
 
         remaining = values.get(key)
         ring_color = GLM_BLUE if key == "glm" else CODEX_MAGENTA
-        _draw_ring(d, img, cx, cy, radius, stroke,
+        _draw_ring(d, img, cx, cy, radius, llm_stroke,
                    0 if remaining is None else remaining / 100,
                    ring_color, no_data=remaining is None)
         if key == "glm":

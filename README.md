@@ -1,6 +1,6 @@
-# GLM Plan Dashboard v1.53
+# GLM Plan Dashboard v1.54
 
-GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额和番茄钟五个图标（v1.53）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
+GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额和番茄钟五个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
 
 ## 预览
 
@@ -21,6 +21,12 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 ![v1.53 鲸鱼槽呼吸环三档配色（渲染示意）](docs/v153-balance-states.png)
 *最外围呼吸圈按 API 余额档位着色：>¥50 正常蓝环 / ¥5 < 余额 ≤ ¥50 亮黄环 / ≤¥5 亮红环（¥196.58 / ¥37.20 / ¥3.40 三档渲染示意）*
 
+![v1.54 四 LLM 槽外圈几何统一（实机）](docs/v154-live-llm-rings.png)
+*实机截图（v1.54）：四个 LLM 槽外圈同为半径 15px、线宽 1.8px；第 4 槽鲸鱼底盘 22→18px，圈内留白增至 4.2px*
+
+![v1.54 外圈统一实渲染（空闲 / busy 峰值 / busy 谷值）](docs/v154-ring-width-preview.png)
+*v1.54 渲染示意：GLM / Codex 的 busy 冷白呼吸环复用第 4 槽同一 `_draw_breath_ring`（2.4s、同相位，alpha 55→255）；番茄钟仍为 3.0px 线宽*
+
 ![v1.33 呼吸灯闲忙指示与柔光彗星额度环](docs/v133-breathing-preview.png)
 *历史预览（v1.33 三槽时期）；busy=整环白色呼吸灯（左峰值/右谷值）· 琥珀柔光=等你输入 · 彗星渐隐额度环无端点*
 
@@ -39,6 +45,7 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 - 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额、DeepSeek API 余额和番茄阶段剩余（44×312）。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
 - GLM / Codex 的平台主色不随额度变化，低于 40% 时用橙色小点提示，低于 15% 时用红色小点提示；精确百分比、重置时间、Codex 周绝对值（$已用/$上限）与今日消耗保留在 hover 详情中（GLM 周额度一并显示）。**DeepSeek 槽例外**（v1.51）：不显示百分比，环画满、整圈按余额档位着色，环下写整数元——只有外环随预警变色，蓝盘白鲸鱼图标恒为品牌蓝。
 - **DeepSeek API 余额槽（v1.53）**：第一只鲸鱼槽后的第二只鲸鱼，底盘为蓝紫渐变圆角方块 + 半透明大写 U 水印 + 敲键盘的鲸鱼宠物；价格是 DeepSeek API 余额（人民币）。最外围一圈呼吸灯按同一档位口径变色：>¥50 蓝 / ¥5<余额≤¥50 亮黄 / ≤¥5 亮红，周期 2.4s。
+- **四个 LLM 槽外圈几何统一（v1.54）**：GLM / Codex / DeepSeek 平台余额 / DeepSeek API 余额的外圈统一为半径 15px、线宽 1.8px（原 3.0px）；GLM / Codex 的 busy 冷白呼吸环改为直接复用第 4 槽的 `_draw_breath_ring`（2.4s、同相位、alpha 55→255、柔光 0.6→2.8×，原 2.2px / alpha 40→140）；第 4 槽鲸鱼底盘 22→18px、U 水印与宠物等比缩小，圈内留白 2.2→4.2px。DeepSeek 两个鲸鱼槽仍无闲忙 watcher；番茄钟（非 LLM）保持半径 15px / 线宽 3.0px。
 - GLM 图标（v1.51）改为黑白 Z 标：深色圆角方块 + 白色 Z 字标，取自 z.ai 官方 logo 的三块白色形状（顶横杠 / 斜主干 / 右下钩），在 12px 图标尺寸下与洋红终端符、蓝底鲸鱼、沙漏形成明确区分。
 - Codex 中转不可用时显示灰色虚线占位环，真实额度耗尽仍是红色警示点；番茄非工作时段使用灰色沙漏环，不把它误报为额度耗尽。
 - 主轨只在状态变化时重绘：番茄钟每秒一帧、额度刷新后的缓动才 30fps，保留原有离屏 Pillow + Win32 分层窗口路径，无额外运行时依赖。
@@ -126,6 +133,12 @@ C:\Windows\explorer.exe "E:\GIT_Space\glm-plan-dashboard\launch-dashboard.vbs"
 在沙盒里直接 `wscript launch-dashboard.vbs`、`pythonw main.py` 或 `schtasks` 均不可行（前两者被 Job 连坐回收，后者被沙盒拦截）。从 Git Bash 直接调 explorer 传中文路径可能因参数编码丢失而不触发，改用 `powershell Start-Process explorer.exe -ArgumentList "<vbs 路径>"`。进程在跑但看不到悬浮窗时，先检查它是否缩成了屏缘 6px 细条（鼠标触及该侧屏缘即滑出），位置记忆在 `ui_state.json`。
 
 ## 更新日志
+
+### v1.54
+- **线宽统一（外径仍 15px）**：GLM / Codex / DeepSeek 平台余额 / DeepSeek API 余额四个 LLM 槽外圈统一为半径 15px、线宽 1.8px（原 3.0px）；番茄钟非 LLM，维持 3.0px 不动。DeepSeek 平台余额的整圈与 GLM / Codex 的额度弧都按新线宽绘制。
+- **busy 呼吸灯与第 4 槽同源**：GLM / Codex 运行态 `_draw_activity_overlay` 的 busy 分支改为直接调用 `_draw_breath_ring`（半径 15px、线宽 1.8px、冷白 `(222,238,255)`、2.4s、相位 `now`）：环芯 alpha 55→255、柔光 0.6→2.8×（原 2.2px / alpha 40→140 / 柔光 0.7→3.3×）。同相位下两条路径逐字节一致；blocked 的琥珀外脉冲不变。
+- **第 4 槽鲸鱼整只缩小**：底盘边长 22→18px（−18%）、圆角 7→5.7、U 字号 18→14.7 / 上移 3.6→2.95、宠物高 15→12.3 / 下移 2.5→2.05；鲸鱼环沿用半径 15px / 线宽 1.8px，圈内留白 2.2→4.2px，三档颜色语义不变。
+- **验证**：`_draw_activity_overlay(busy)` 与 `_draw_breath_ring` 在四个相位逐字节相等；实测 `create_widget_image` 空闲 / busy 峰值 / 谷值三帧正常（`docs/v154-ring-width-preview.png`），实机截图 `docs/v154-live-llm-rings.png`；当前实扫 GLM / Codex 均为 idle，DeepSeek 两槽无闲忙信息源。
 
 ### v1.53
 - **新增 DeepSeek API 余额鲸鱼槽**：状态轨由四槽扩到五槽（44×252 → 44×312，槽距仍 60，顺序 GLM / Codex / DeepSeek / DeepSeek API / 番茄）。图标 = 蓝紫渐变圆角方块 + 大写 U 底 + DSH 右下角敲键盘的鲸鱼宠物（`assets/deepseek-api-whale.svg/.png`）；环下显示 API 余额整数元，悬停卡给精确到分的总额 + 充值/赠送拆分 + 档位词。
