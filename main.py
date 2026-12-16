@@ -9,6 +9,8 @@ v1.54：四个 LLM 槽外圈统一半径 15px / 线宽 1.8px；GLM、Codex 的 b
 v1.55：LLM 槽统一线宽加倍到 3.6px（番茄钟仍 3px）；DeepSeek 两槽按 DSH 会话
 日志里未结束的 turn 判断当前在跑哪个 provider（deepseek-account → 平台鲸鱼，
 deepseek-official / pi-ai deepseek → API 鲸鱼），busy 时叠冷白呼吸环。
+v1.56：任一 DeepSeek provider busy 时，两条鲸鱼同步做第二条同款动画（余额档位色
+呼吸环打底 + 冷白 busy 环，同相位 now）；GLM 与 Codex 的 busy 动画同源一致。
 拖到任意屏松手就近贴边（左/右缘皆可，跨屏生效），悬停从停靠侧对缘展开
 详情面板，空闲时自动缩成停靠侧 6px 水位式番茄进度条（满格齐顶、随剩余
 时间自上而下回落）。
@@ -2444,6 +2446,10 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
     activity = activity or {}
     if now is None:
         now = time.time()
+    # v1.56：DeepSeek 的两条鲸鱼共享调用态——任一路 provider busy，两条都
+    # 做第二条同款：底色呼吸环（余额档位色）+ 冷白 busy 呼吸环，同相位 now。
+    ds_call_busy = (activity.get("deepseek") == "busy"
+                    or activity.get("deepseek_api") == "busy")
     pct_font = _load_font(NUM_FONT, 11 * s)
 
     def draw_text(y, text, color):
@@ -2464,7 +2470,14 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
         if key == "deepseek":
             # v1.51：满环按余额档位着色；图标蓝盘白鲸鱼不随预警变色，环下写整数元
             balance = values.get("deepseek")
-            if balance is None:
+            ring_color = (OFF_COLOR if balance is None
+                          else _deepseek_ring_color(balance))
+            if ds_call_busy:
+                # v1.56：调用态与第二条鲸鱼同款——余额档位色呼吸环打底，
+                # 再叠同样的冷白 busy 环；任一路 DeepSeek 调用两条一起动。
+                _draw_breath_ring(img, cx, cy, WHALE_API_RING_RADIUS * s,
+                                  WHALE_API_RING_STROKE * s, ring_color, now)
+            elif balance is None:
                 _draw_ring(d, img, cx, cy, radius, llm_stroke, 0.0,
                            DEEPSEEK_BLUE, no_data=True)
             else:
@@ -2474,7 +2487,8 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
             _draw_deepseek_mark(img, cx, cy, glyph_size)
             draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
                       TEXT_DIM if balance is None else TEXT_SUB)
-            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
+            _draw_activity_overlay(img, cx, cy, radius,
+                                   "busy" if ds_call_busy else activity.get(key), now)
             continue
         if key == "deepseek_api":
             # v1.53：DeepSeek API Key 余额（人民币）——第二只鲸鱼槽。
@@ -2489,7 +2503,8 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
             d = ImageDraw.Draw(img)
             draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
                       TEXT_DIM if balance is None else TEXT_SUB)
-            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
+            _draw_activity_overlay(img, cx, cy, radius,
+                                   "busy" if ds_call_busy else activity.get(key), now)
             continue
         if key == "mimo":
             # v1.45：MiMo 槽只做**会话活跃指示**，不显示任何用量——橙盘 + 图标
