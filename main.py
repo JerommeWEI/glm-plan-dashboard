@@ -6,6 +6,9 @@ DeepSeek API 余额鲸鱼槽（v1.53，U 底敲键盘的鲸鱼宠物 + 最外围
 DeepSeek API 余额档位（呼吸环）和当前番茄阶段剩余。
 v1.54：四个 LLM 槽外圈统一半径 15px / 线宽 1.8px；GLM、Codex 的 busy 呼吸灯
 改用与第 4 槽相同的 _draw_breath_ring（同周期同相位）；第 4 槽鲸鱼底盘缩到 18px。
+v1.55：LLM 槽统一线宽加倍到 3.6px（番茄钟仍 3px）；DeepSeek 两槽按 DSH 会话
+日志里未结束的 turn 判断当前在跑哪个 provider（deepseek-account → 平台鲸鱼，
+deepseek-official / pi-ai deepseek → API 鲸鱼），busy 时叠冷白呼吸环。
 拖到任意屏松手就近贴边（左/右缘皆可，跨屏生效），悬停从停靠侧对缘展开
 详情面板，空闲时自动缩成停靠侧 6px 水位式番茄进度条（满格齐顶、随剩余
 时间自上而下回落）。
@@ -1604,6 +1607,8 @@ def scan_activity_states():
     busy：会话文件 90 秒内有写入（agent 正在跑）；
     blocked：停写未超 15 分钟且对应 CLI 进程仍在（大概率在等你输入）；
     idle：其余。进程名按关键字子串匹配（如 "codex" 命中 codex.exe）。
+    DeepSeek 两槽另按 DSH 会话日志里未结束的 turn 判定，见
+    _scan_deepseek_activity()。
     """
     now = time.time()
     states = {}
@@ -1620,6 +1625,113 @@ def scan_activity_states():
                 states[key] = "blocked"
                 continue
         states[key] = "idle"
+    states.update(_scan_deepseek_activity(now))
+    return states
+
+
+# ── DeepSeek 两个余额槽的 DSH 调用态（v1.55）────────────────────────────
+# provider → 槽位：deepseek-account（DSH 平台登录，走 deepseek-account 的
+# token）对应「DeepSeek 平台余额」；deepseek-official（内置，apiKeyEnv =
+# DEEPSEEK_API_KEY）和 llm-pi-ai 的 deepseek 路由（同为 DEEPSEEK_API_KEY）
+# 对应「DeepSeek API 余额」。读 DSH 自己的会话日志判断：最后一个
+# turn/start 后若没有 turn/end，说明那一轮仍在跑；turn 里最后一次
+# assistant/message.source（或 request/header.config）给出 provider。
+# 只读本地、只覆盖 DSH 发起的调用（其它 CLI 直接用同一把 Key 测不到）。
+DSH_PROVIDER_TO_SLOT = {
+    "deepseek-account": "deepseek",
+    "deepseek-official": "deepseek_api",
+    "deepseek": "deepseek_api",
+}
+_dsh_activity_cache = {}   # path -> (mtime_ns, size, provider, turn_open)
+
+
+def _dsh_session_paths():
+    """DSH 会话日志路径：<DSH_HOME>/sessions/**/session.v4.jsonl.zstd。"""
+    cred = _deepseek_credentials_path()
+    if cred is None:
+        return []
+    sessions = cred.parent / "sessions"
+    if not sessions.is_dir():
+        return []
+    paths = []
+    try:
+        for dirpath, _dirnames, filenames in os.walk(sessions):
+            if "session.v4.jsonl.zstd" in filenames:
+                paths.append(os.path.join(dirpath, "session.v4.jsonl.zstd"))
+    except OSError:
+        return []
+    return paths
+
+
+def _dsh_session_turn_state(path):
+    """解析单个 DSH 会话日志，返回 (provider, turn_open)。
+
+    解压结果按 (mtime_ns, size) 缓存：文件没变就复用上次解析。
+    追加写入过程中偶发截断/解压失败时沿用上一次成功结果。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None, False
+    cached = _dsh_activity_cache.get(path)
+    if (cached is not None and cached[0] == st.st_mtime_ns
+            and cached[1] == st.st_size):
+        return cached[2], cached[3]
+    try:
+        import zstandard
+        with open(path, "rb") as fh:
+            with zstandard.ZstdDecompressor().stream_reader(fh) as reader:
+                raw = reader.read().decode("utf-8", "replace")
+    except Exception:
+        return (cached[2], cached[3]) if cached is not None else (None, False)
+    provider = cached[2] if cached is not None else None
+    turn_open = cached[3] if cached is not None else False
+    for line in raw.splitlines():
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        typ = ev.get("type")
+        if typ == "turn/start":
+            turn_open = True
+            provider = None   # 新一轮的 request/header 会给出 provider
+        elif typ == "turn/end":
+            turn_open = False
+        elif typ == "assistant/message":
+            src = (ev.get("data") or {}).get("message", {}).get("source") or {}
+            p = src.get("provider")
+            if isinstance(p, str):
+                provider = p
+        elif typ == "request/header":
+            cfg = ((ev.get("data") or {}).get("header") or {}).get("config") or {}
+            p = cfg.get("provider")
+            if isinstance(p, str):
+                provider = p
+    _dsh_activity_cache[path] = (st.st_mtime_ns, st.st_size, provider, turn_open)
+    return provider, turn_open
+
+
+def _scan_deepseek_activity(now=None):
+    """扫 DSH 会话：未结束的 turn 落在哪个 provider → 对应 DeepSeek 槽 busy。
+
+    太久没写入的未结束 turn 视为僵尸（避免崩溃残留永久呼吸）；除此之外
+    不做 90 秒的尾随：turn 一结束就停，呼吸只代表「现在还在跑」。"""
+    states = {"deepseek": "idle", "deepseek_api": "idle"}
+    now = time.time() if now is None else now
+    for path in _dsh_session_paths():
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            continue
+        if now - mt > ACTIVITY_BLOCKED_WINDOW:
+            continue
+        provider, turn_open = _dsh_session_turn_state(path)
+        if not turn_open:
+            continue
+        slot = DSH_PROVIDER_TO_SLOT.get(provider)
+        if slot is not None:
+            states[slot] = "busy"
     return states
 
 
@@ -1866,7 +1978,7 @@ WHALE_API_PET_HEIGHT = 12.3           # 鲸鱼宠物显示高度（1×）
 WHALE_API_PET_OFFSET_Y = 2.05         # 鲸鱼宠物中心下移量（1×）
 WHALE_API_BREATH_PERIOD = 2.4        # 外围呼吸圈周期（秒），同 _draw_activity_overlay
 WHALE_API_RING_RADIUS = 15.0         # v1.54: 与其它 LLM 槽统一外径（1×，原 17.5）
-WHALE_API_RING_STROKE = 1.8          # LLM 槽统一线宽（1×；番茄钟仍 3）
+WHALE_API_RING_STROKE = 3.6          # v1.55: LLM 槽统一线宽 1.8→3.6（用户：加粗一倍）；番茄钟仍 3
 WHALE_API_ASSET = Path(__file__).resolve().parent / "assets" / "deepseek-api-whale.png"
 GLM_TILE = (45, 45, 45, 255)         # GLM 黑白 Z 标的深色圆角方块（#2D2D2D）
 
@@ -2325,8 +2437,8 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
 
     cx = cw / 2
     radius, stroke = 15 * s, 3 * s
-    # v1.54：LLM 槽外圈统一细线 1.8px（含 busy 呼吸环与 API 余额鲸鱼环）；
-    # 番茄钟不是 LLM，仍用 3px 粗环。
+    # v1.54：LLM 槽外圈统一半径 15px / 线宽 1.8px；v1.55 线宽加倍到 3.6px
+    # （含 busy 呼吸环与 API 余额鲸鱼环）；番茄钟不是 LLM，仍用 3px 粗环。
     llm_stroke = int(round(WHALE_API_RING_STROKE * s))
     glyph_size = 12 * s
     activity = activity or {}
@@ -2362,6 +2474,7 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
             _draw_deepseek_mark(img, cx, cy, glyph_size)
             draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
                       TEXT_DIM if balance is None else TEXT_SUB)
+            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
             continue
         if key == "deepseek_api":
             # v1.53：DeepSeek API Key 余额（人民币）——第二只鲸鱼槽。
@@ -2376,6 +2489,7 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
             d = ImageDraw.Draw(img)
             draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
                       TEXT_DIM if balance is None else TEXT_SUB)
+            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
             continue
         if key == "mimo":
             # v1.45：MiMo 槽只做**会话活跃指示**，不显示任何用量——橙盘 + 图标
@@ -3939,10 +4053,12 @@ class GLMWidget:
                 old = self._activity.get(key)
                 self._activity[key] = new
                 if old == "busy" and new != "busy":
-                    if key == "mimo":
+                    if key in ("mimo", "deepseek", "deepseek_api"):
                         # MiMo Desktop 自己就弹「任务完成」通知（设置里的
                         # taskNotifications.completion），每轮对话结束再弹
-                        # 一条是重复；呼吸灯与刷新节奏照常生效
+                        # 一条是重复；DeepSeek 两槽 v1.55 只借 busy 画呼吸
+                        # 指示「哪个 API 在跑」，不要每轮多弹会话结束提醒。
+                        # 呼吸灯与刷新节奏照常生效
                         continue
                     name = names.get(key)
                     if name is None:

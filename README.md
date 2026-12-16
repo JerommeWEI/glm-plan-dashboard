@@ -1,6 +1,6 @@
-# GLM Plan Dashboard v1.54
+# GLM Plan Dashboard v1.55
 
-GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额和番茄钟五个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
+GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额和番茄钟五个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何；v1.55 线宽加倍到 3.6px，DeepSeek 两槽按 DSH 调用态叠冷白呼吸环）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
 
 ## 预览
 
@@ -27,6 +27,12 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 ![v1.54 外圈统一实渲染（空闲 / busy 峰值 / busy 谷值）](docs/v154-ring-width-preview.png)
 *v1.54 渲染示意：GLM / Codex 的 busy 冷白呼吸环复用第 4 槽同一 `_draw_breath_ring`（2.4s、同相位，alpha 55→255）；番茄钟仍为 3.0px 线宽*
 
+![v1.55 DeepSeek 两槽按调用呼吸 · LLM 线宽 ×2（渲染示意）](docs/v155-call-breathing-preview.png)
+*v1.55 渲染示意：LLM 槽线宽 1.8→3.6px；DeepSeek 平台鲸鱼 / API 鲸鱼各自的 busy 冷白呼吸环（2.4s、同相位），分别对应 DSH 会话正在用 deepseek-account / deepseek-official 调用*
+
+![v1.55 实机：DeepSeek 平台鲸鱼槽正在 busy 呼吸](docs/v155-live-deepseek-call.png)
+*实机截图（v1.55）：本会话正用 deepseek-account 调用，平台鲸鱼槽叠冷白 busy 呼吸环；API 鲸鱼槽仍是蓝色余额呼吸环*
+
 ![v1.33 呼吸灯闲忙指示与柔光彗星额度环](docs/v133-breathing-preview.png)
 *历史预览（v1.33 三槽时期）；busy=整环白色呼吸灯（左峰值/右谷值）· 琥珀柔光=等你输入 · 彗星渐隐额度环无端点*
 
@@ -45,7 +51,8 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 - 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额、DeepSeek API 余额和番茄阶段剩余（44×312）。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
 - GLM / Codex 的平台主色不随额度变化，低于 40% 时用橙色小点提示，低于 15% 时用红色小点提示；精确百分比、重置时间、Codex 周绝对值（$已用/$上限）与今日消耗保留在 hover 详情中（GLM 周额度一并显示）。**DeepSeek 槽例外**（v1.51）：不显示百分比，环画满、整圈按余额档位着色，环下写整数元——只有外环随预警变色，蓝盘白鲸鱼图标恒为品牌蓝。
 - **DeepSeek API 余额槽（v1.53）**：第一只鲸鱼槽后的第二只鲸鱼，底盘为蓝紫渐变圆角方块 + 半透明大写 U 水印 + 敲键盘的鲸鱼宠物；价格是 DeepSeek API 余额（人民币）。最外围一圈呼吸灯按同一档位口径变色：>¥50 蓝 / ¥5<余额≤¥50 亮黄 / ≤¥5 亮红，周期 2.4s。
-- **四个 LLM 槽外圈几何统一（v1.54）**：GLM / Codex / DeepSeek 平台余额 / DeepSeek API 余额的外圈统一为半径 15px、线宽 1.8px（原 3.0px）；GLM / Codex 的 busy 冷白呼吸环改为直接复用第 4 槽的 `_draw_breath_ring`（2.4s、同相位、alpha 55→255、柔光 0.6→2.8×，原 2.2px / alpha 40→140）；第 4 槽鲸鱼底盘 22→18px、U 水印与宠物等比缩小，圈内留白 2.2→4.2px。DeepSeek 两个鲸鱼槽仍无闲忙 watcher；番茄钟（非 LLM）保持半径 15px / 线宽 3.0px。
+- **四个 LLM 槽外圈几何统一（v1.54，线宽 v1.55 ×2）**：GLM / Codex / DeepSeek 平台余额 / DeepSeek API 余额的外圈统一为半径 15px、线宽 1.8px（原 3.0px；v1.55 按用户「加粗一倍」改为 3.6px）；GLM / Codex 的 busy 冷白呼吸环改为直接复用第 4 槽的 `_draw_breath_ring`（2.4s、同相位、alpha 55→255、柔光 0.6→2.8×，原 2.2px / alpha 40→140）；第 4 槽鲸鱼底盘 22→18px、U 水印与宠物等比缩小，圈内留白 2.2→4.2px（线宽翻倍后 2.4px）。DeepSeek 两个鲸鱼槽在 v1.54 尚无闲忙信号，v1.55 已接 DSH 会话调用态 busy 呼吸；番茄钟（非 LLM）保持半径 15px / 线宽 3.0px。
+- **DeepSeek 两槽按调用呼吸（v1.55）**：`_dsh_session_paths()` 只读 `$DSH_HOME/sessions/**/session.v4.jsonl.zstd`，`_dsh_session_turn_state()` 解压后看最后一个 `turn/start` 是否已有 `turn/end`；未结束即按本轮 `request/header.config.provider` / `assistant/message.source.provider` 判：`deepseek-account` → 平台鲸鱼槽，`deepseek-official` 或 llm-pi-ai 的 `deepseek` 路由 → API 鲸鱼槽；busy 时叠冷白 `_draw_breath_ring`（2.4s、同相位 `now`）。不新增网络请求、不读 Key 明文；只覆盖 DSH 发起的调用（含子代理），其它客户端直接用同一把 Key 测不到。busy 结束不弹会话结束 toast。
 - GLM 图标（v1.51）改为黑白 Z 标：深色圆角方块 + 白色 Z 字标，取自 z.ai 官方 logo 的三块白色形状（顶横杠 / 斜主干 / 右下钩），在 12px 图标尺寸下与洋红终端符、蓝底鲸鱼、沙漏形成明确区分。
 - Codex 中转不可用时显示灰色虚线占位环，真实额度耗尽仍是红色警示点；番茄非工作时段使用灰色沙漏环，不把它误报为额度耗尽。
 - 主轨只在状态变化时重绘：番茄钟每秒一帧、额度刷新后的缓动才 30fps，保留原有离屏 Pillow + Win32 分层窗口路径，无额外运行时依赖。
@@ -133,6 +140,12 @@ C:\Windows\explorer.exe "E:\GIT_Space\glm-plan-dashboard\launch-dashboard.vbs"
 在沙盒里直接 `wscript launch-dashboard.vbs`、`pythonw main.py` 或 `schtasks` 均不可行（前两者被 Job 连坐回收，后者被沙盒拦截）。从 Git Bash 直接调 explorer 传中文路径可能因参数编码丢失而不触发，改用 `powershell Start-Process explorer.exe -ArgumentList "<vbs 路径>"`。进程在跑但看不到悬浮窗时，先检查它是否缩成了屏缘 6px 细条（鼠标触及该侧屏缘即滑出），位置记忆在 `ui_state.json`。
 
 ## 更新日志
+
+### v1.55
+- **线宽 ×2**：四个 LLM 槽统一线宽 `WHALE_API_RING_STROKE` 1.8 → 3.6px（半径仍 15px；番茄钟 3.0px 不动），busy 冷白呼吸环与 API 余额鲸鱼环同用该值。
+- **DeepSeek 两槽按调用呼吸**：新增 `_dsh_session_paths()` / `_dsh_session_turn_state()` / `_scan_deepseek_activity()`，只读 DSH 会话日志 `$DSH_HOME/sessions/**/session.v4.jsonl.zstd`（zstandard），按最后一个 `turn/start` 是否已有 `turn/end` 判断本轮是否在跑；由 `request/header.config.provider` / `assistant/message.source.provider` 映射 `deepseek-account` → 平台余额鲸鱼槽、`deepseek-official` 或 llm-pi-ai `deepseek` 路由 → API Key 余额鲸鱼槽。判断结果并入 `scan_activity_states()` 的 `activity` 字典（新增 `deepseek` / `deepseek_api` 两个 key）。busy 时在余额环上叠冷白 `_draw_breath_ring`（2.4s、相位 `now`）；平台鲸鱼空闲时无呼吸，API 鲸鱼仍按余额档位呼吸。只读本地、不新增网络请求、不读 Key 明文；只覆盖 DSH 发起的调用，其它客户端直接用同一把 Key 测不到。busy→idle 不弹会话结束 toast。
+- **缓存与边界**：解压结果按 `(mtime_ns, size)` 缓存；只扫描 15 分钟内有写入的会话日志；`turn/start` 后 provider 重置为 None 等待本轮 `request/header`，解压/半截日志异常沿用上次结果。新增 `DSH_PROVIDER_TO_SLOT` 映射表。
+- **验证**：合成 DSH 日志测试（official / account / pi-ai deepseek 映射、turn/end 回 idle、>15 分钟忽略、同轮最后 provider 生效）通过；实机重启后本会话 `deepseek-account` 正在跑，平台鲸鱼槽显示冷白 busy 呼吸环（`docs/v155-live-deepseek-call.png`），切至 idle 路径经合成日志验证；渲染示意 `docs/v155-call-breathing-preview.png`。
 
 ### v1.54
 - **线宽统一（外径仍 15px）**：GLM / Codex / DeepSeek 平台余额 / DeepSeek API 余额四个 LLM 槽外圈统一为半径 15px、线宽 1.8px（原 3.0px）；番茄钟非 LLM，维持 3.0px 不动。DeepSeek 平台余额的整圈与 GLM / Codex 的额度弧都按新线宽绘制。
