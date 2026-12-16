@@ -1,8 +1,9 @@
 """GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟 — Acrylic 竖向状态轨贴靠屏幕左/右缘
 
 Win11 Acrylic 真毛玻璃状态轨：GLM 黑白 Z 标、Codex 洋红终端符、DeepSeek 蓝底白鲸鱼、
-番茄沙漏四个图标槽位：圆环分别表示短期额度、Codex 周预算、DeepSeek 余额档位（满环）
-和当前番茄阶段剩余。
+DeepSeek API 余额鲸鱼槽（v1.53，U 底敲键盘的鲸鱼宠物 + 最外围呼吸圈）、
+番茄沙漏五个图标槽位：圆环分别表示短期额度、Codex 周预算、DeepSeek 账户余额档位（满环）、
+DeepSeek API 余额档位（呼吸环）和当前番茄阶段剩余。
 拖到任意屏松手就近贴边（左/右缘皆可，跨屏生效），悬停从停靠侧对缘展开
 详情面板，空闲时自动缩成停靠侧 6px 水位式番茄进度条（满格齐顶、随剩余
 时间自上而下回落）。
@@ -601,6 +602,111 @@ def fetch_deepseek_balance():
     normal = _deepseek_wallet_amount(normal_wallets)
     bonus = _deepseek_wallet_amount(bonus_wallets)
     return {"balance": normal + bonus, "normal": normal, "bonus": bonus}
+
+
+# ── DeepSeek API Key 余额（api.deepseek.com 官方接口，v1.53）──────────
+# 与上面的「平台账户余额」是两本账：这里读 API Key 自己的余额，
+# GET https://api.deepseek.com/user/balance，Bearer 鉴权；金额按人民币
+# （balance_infos 中 currency=="CNY" 的 total_balance）计价。
+# 凭据来自 DSH 凭据库 $DSH_HOME/.credentials.yaml 顶层 refs.DEEPSEEK_API_KEY
+# ——只读、每次现取，不复制、不落盘、不打印、不进异常日志。
+DEEPSEEK_API_BALANCE_URL = "https://api.deepseek.com/user/balance"
+DEEPSEEK_API_MAX_BYTES = 65536
+DEEPSEEK_API_KEY_REF = "DEEPSEEK_API_KEY"
+
+
+def _deepseek_api_key():
+    """从 DSH 凭据库的 refs 段读取 DEEPSEEK_API_KEY；失败返回空串。
+
+    沿用 _deepseek_token 的做法：不引入 PyYAML，只按 YAML 缩进找顶层
+    `refs:` 段下更深缩进的 `DEEPSEEK_API_KEY:` 行。"""
+    path = _deepseek_credentials_path()
+    if path is None:
+        return ""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    refs_indent = None
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if refs_indent is None:
+            if stripped == "refs:":
+                refs_indent = indent
+            continue
+        if indent <= refs_indent:
+            break
+        if stripped.startswith(DEEPSEEK_API_KEY_REF + ":"):
+            value = stripped.split(":", 1)[1].strip().strip("'\"")
+            if value and not value.startswith("<"):
+                return value
+    return ""
+
+
+def _deepseek_api_amount(raw):
+    """接口里的金额字符串 → float；非法/非有限值返回 None。"""
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def fetch_deepseek_api_balance():
+    """读取 DeepSeek API Key 的余额（人民币元）。
+
+    返回：
+    - `{"balance": 总余额, "topup": 充值余额, "granted": 赠送余额}`；
+    - `{"balance": None}` 表示**未接入**（找不到 API Key 凭据）——
+      配置状态而非故障，槽位保持挂载并显示 `--`；
+    - `None` 表示接口/网络失败（计入无响应，连续 DEAD_AFTER 轮摘牌）。"""
+    key = _deepseek_api_key()
+    if not key:
+        print("DeepSeek API 余额: 未找到 API Key 凭据"
+              "（DSH_HOME/.credentials.yaml refs.DEEPSEEK_API_KEY）")
+        return {"balance": None}
+    req = Request(DEEPSEEK_API_BALANCE_URL, headers={
+        "Authorization": f"Bearer {key}",
+        "accept": "application/json",
+        "user-agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 Chrome/143 Safari/537.36"),
+    })
+    try:
+        with _OPENER.open(req, timeout=15) as resp:
+            raw = resp.read(DEEPSEEK_API_MAX_BYTES + 1)
+        if len(raw) > DEEPSEEK_API_MAX_BYTES:
+            print("DeepSeek API 余额接口响应过大，已忽略")
+            return None
+        body = json.loads(raw.decode("utf-8"))
+    except (URLError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # 不打印 token/请求头，异常文本只含 URL 与网络原因
+        print(f"DeepSeek API 余额接口错误: {exc}")
+        return None
+    if not isinstance(body, dict):
+        print("DeepSeek API 余额接口返回格式异常")
+        return None
+    infos = body.get("balance_infos")
+    if not isinstance(infos, list):
+        print(f"DeepSeek API 余额接口无数据: {str(body)[:150]}")
+        return None
+    cny = next((item for item in infos
+                if isinstance(item, dict)
+                and str(item.get("currency", "")).upper() == "CNY"), None)
+    if cny is None:
+        print("DeepSeek API 余额响应缺少 CNY 钱包")
+        return None
+    total = _deepseek_api_amount(cny.get("total_balance"))
+    if total is None:
+        print("DeepSeek API 余额响应缺少 total_balance")
+        return None
+    topup = _deepseek_api_amount(cny.get("topped_up_balance")) or 0.0
+    granted = _deepseek_api_amount(cny.get("granted_balance")) or 0.0
+    return {"balance": max(0.0, total), "topup": topup, "granted": granted}
 
 
 # ── Codex 用量（第三方中转的 GPT 订阅）────────────────────────────────
@@ -1700,7 +1806,7 @@ DISABLED_SOURCES = ("codex:bili", "mimo")
 _SLOT_KEYS = (["glm"]
               + ["codex" if not slug else f"codex:{slug}"
                  for slug, _ in CODEX_PROFILES]
-              + ["deepseek", "mimo", "pomo"])
+              + ["deepseek", "deepseek_api", "mimo", "pomo"])
 SLOT_LAYOUT = tuple(k for k in _SLOT_KEYS if k not in DISABLED_SOURCES)
 
 
@@ -1742,6 +1848,22 @@ DEEPSEEK_BLUE = (77, 107, 254, 255)  # DeepSeek 品牌蓝 #4D6BFE：正常环 / 
 # DeepSeek 图标底盘恒为品牌蓝（用户定稿）：只有外环随余额档位变色，
 # 图标本身不参与预警着色——先压深一档，白鲸鱼在 12px 下才有足够对比。
 DEEPSEEK_DISC = (52, 80, 232, 255)   # #3450E8
+# v1.53 第二只鲸鱼槽：DeepSeek API Key 余额（api.deepseek.com，CNY）。
+# 底盘 = 蓝紫渐变圆角方块 + 半透明白色 U 水印 + 鲸鱼宠物 PNG（敲键盘那只）；
+# 最外围一圈呼吸灯，颜色沿用余额档位（蓝/黄/红），周期与活动呼吸灯一致 2.4s。
+WHALE_U_TOP = (126, 92, 255)          # 底盘渐变上端 #7E5CFF
+WHALE_U_BOTTOM = (77, 107, 254)       # 底盘渐变下端 #4D6BFE
+WHALE_API_TILE_SIDE = 22             # 底盘边长（1×，让出最外围呼吸圈）
+WHALE_API_TILE_RADIUS = 7            # 底盘圆角（1×）
+WHALE_API_TILE_ALPHA = 95            # U 水印白色 alpha
+WHALE_API_TILE_U_SIZE = 18           # U 水印字号（1×）
+WHALE_API_TILE_U_DY = 3.6            # U 中心上移量（1×）
+WHALE_API_PET_HEIGHT = 15            # 鲸鱼宠物显示高度（1×）
+WHALE_API_PET_OFFSET_Y = 2.5         # 鲸鱼宠物中心下移量（1×）
+WHALE_API_BREATH_PERIOD = 2.4        # 外围呼吸圈周期（秒），同 _draw_activity_overlay
+WHALE_API_RING_RADIUS = 17.5         # 外围呼吸圈半径（1×，普通环 15）
+WHALE_API_RING_STROKE = 1.8          # 外围呼吸圈线宽（1×，普通环 3）
+WHALE_API_ASSET = Path(__file__).resolve().parent / "assets" / "deepseek-api-whale.png"
 GLM_TILE = (45, 45, 45, 255)         # GLM 黑白 Z 标的深色圆角方块（#2D2D2D）
 
 NUM_FONT = ("seguisb.ttf",)   # Segoe UI Semibold（详情面板数值）
@@ -1971,6 +2093,72 @@ def _draw_deepseek_mark(img, cx, cy, size):
                                 int(round(cy - wh / 2))))
 
 
+_WHALE_API_PET = None  # 懒加载：None=未加载；False=失败
+_WHALE_API_PET_LOCK = threading.Lock()
+_WHALE_API_TILE = None  # U 底盘按 SS 缓存（静态，只渲染一次）
+_WHALE_API_TILE_LOCK = threading.Lock()
+
+
+def _deepseek_api_pet():
+    """v1.53 第二只鲸鱼：DSH 鲸鱼宠物「敲键盘」态（assets/deepseek-api-whale.png）。
+
+    透明底 RGBA，带白色贴纸描边；缺失时返回 None（底盘与 U 仍会画）。"""
+    global _WHALE_API_PET
+    with _WHALE_API_PET_LOCK:
+        if _WHALE_API_PET is None:
+            try:
+                with Image.open(WHALE_API_ASSET) as im:
+                    _WHALE_API_PET = im.convert("RGBA")
+            except (OSError, ValueError) as exc:
+                print(f"DeepSeek API 鲸鱼资源加载失败: {exc}")
+                _WHALE_API_PET = False
+    return _WHALE_API_PET or None
+
+
+def _deepseek_api_tile(s=SS):
+    """U 底：蓝紫渐变圆角方块 + 半透明白色大写 U 水印（静态缓存）。"""
+    global _WHALE_API_TILE
+    with _WHALE_API_TILE_LOCK:
+        if _WHALE_API_TILE is not None:
+            return _WHALE_API_TILE
+        side = int(round(WHALE_API_TILE_SIDE * s))
+        grad = Image.new("RGBA", (side, side), WHALE_U_TOP + (255,))
+        gd = ImageDraw.Draw(grad)
+        span = max(1, side - 1)
+        for yy in range(side):
+            t = yy / span
+            gd.line([(0, yy), (side, yy)],
+                    fill=tuple(round(WHALE_U_TOP[k]
+                                     + (WHALE_U_BOTTOM[k] - WHALE_U_TOP[k]) * t)
+                               for k in range(3)) + (255,))
+        mask = Image.new("L", (side, side), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, side - 1, side - 1],
+            radius=int(round(WHALE_API_TILE_RADIUS * s)), fill=255)
+        grad.putalpha(mask)
+        ufont = _load_font(NUM_FONT, int(round(WHALE_API_TILE_U_SIZE * s)))
+        ImageDraw.Draw(grad).text(
+            (side / 2, side / 2 - WHALE_API_TILE_U_DY * s), "U", font=ufont,
+            fill=(255, 255, 255, WHALE_API_TILE_ALPHA), anchor="mm")
+        _WHALE_API_TILE = grad
+        return grad
+
+
+def _draw_deepseek_api_mark(img, cx, cy):
+    """v1.53 鲸鱼宠物槽主体：U 底 → 鲸鱼宠物叠在其上（环形呼吸圈另画）。"""
+    tile = _deepseek_api_tile()
+    img.alpha_composite(tile, (int(round(cx - tile.width / 2)),
+                               int(round(cy - tile.height / 2))))
+    pet = _deepseek_api_pet()
+    if pet is None:
+        return
+    ph = max(1, int(round(WHALE_API_PET_HEIGHT * SS)))
+    pw = max(1, int(round(ph * pet.width / pet.height)))
+    glyph = pet.resize((pw, ph), Image.LANCZOS)
+    img.alpha_composite(glyph, (int(round(cx - pw / 2)),
+                                int(round(cy - ph / 2 + WHALE_API_PET_OFFSET_Y * SS))))
+
+
 def _draw_codex_mark(d, cx, cy, size):
     """Codex 的终端提示符标记：❯ 折线箭头 + 短横光标，洋红底盘反白。
 
@@ -2076,8 +2264,34 @@ def _draw_activity_overlay(img, cx, cy, radius, state, now):
     img.alpha_composite(layer, (left, top))
 
 
+def _draw_breath_ring(img, cx, cy, radius, stroke, color, now,
+                      period=WHALE_API_BREATH_PERIOD):
+    """v1.53 鲸鱼 API 槽最外围呼吸圈：整圈同色，亮度+柔光随墙钟正弦呼吸。
+
+    与 _draw_activity_overlay 的 busy 灯同一节奏（2.4s、相位取 now，帧率
+    无关）：环芯 alpha 55→255，柔光强度 0.6→2.8 倍。颜色由调用方按余额
+    档位给定（正常蓝 / 预警黄 / 危险红），只染这一圈，不动 U 底与鲸鱼。"""
+    s = SS
+    amp = 0.5 + 0.5 * math.sin(2 * math.pi * now / period)
+    core_alpha = int(55 + 200 * amp)
+    margin = 4 * s
+    half = radius + margin
+    size = int(round(half * 2))
+    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    dl = ImageDraw.Draw(layer)
+    lc = size / 2
+    dl.ellipse([lc - radius, lc - radius, lc + radius, lc + radius],
+               outline=color[:3] + (core_alpha,), width=max(1, round(stroke)))
+    left, top = int(round(cx - half)), int(round(cy - half))
+    glow = layer.filter(ImageFilter.GaussianBlur(2.0 * s))
+    glow.putalpha(glow.getchannel("A")
+                  .point(lambda v: min(255, round(v * (0.6 + 2.2 * amp)))))
+    img.alpha_composite(glow, (left, top))
+    img.alpha_composite(layer, (left, top))
+
+
 def create_widget_image(values, pomo, dim, activity=None, glass=False,
-                        slots=None):
+                        slots=None, now=None):
     """生成窄幅状态轨：GLM、Codex（可多账号）、DeepSeek、MiMo 与番茄阶段图标。
 
     主轨只呈现各源最关键的一格读数（GLM 短期额度、Codex 周预算、
@@ -2105,7 +2319,8 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
     radius, stroke = 15 * s, 3 * s
     glyph_size = 12 * s
     activity = activity or {}
-    now = time.time()
+    if now is None:
+        now = time.time()
     pct_font = _load_font(NUM_FONT, 11 * s)
 
     def draw_text(y, text, color):
@@ -2134,6 +2349,20 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
                            _deepseek_ring_color(balance))
             _draw_icon_disc(d, cx, cy, glyph_size * 0.75, DEEPSEEK_DISC)
             _draw_deepseek_mark(img, cx, cy, glyph_size)
+            draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
+                      TEXT_DIM if balance is None else TEXT_SUB)
+            continue
+        if key == "deepseek_api":
+            # v1.53：DeepSeek API Key 余额（人民币）——第二只鲸鱼槽。
+            # U 底 + 鲸鱼宠物；最外围呼吸圈随余额档位换色（同平台余额槽：
+            # >¥50 蓝 / ¥5–50 黄 / ≤¥5 红），无数据用中性灰呼吸。
+            balance = values.get("deepseek_api")
+            ring_color = (OFF_COLOR if balance is None
+                          else _deepseek_ring_color(balance))
+            _draw_breath_ring(img, cx, cy, WHALE_API_RING_RADIUS * s,
+                              WHALE_API_RING_STROKE * s, ring_color, now)
+            _draw_deepseek_api_mark(img, cx, cy)
+            d = ImageDraw.Draw(img)
             draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
                       TEXT_DIM if balance is None else TEXT_SUB)
             continue
@@ -2255,12 +2484,20 @@ def create_detail_image(info, target, glass=False):
             reset = f"{days}天{rem // 3600}h"
         line_two = (f"{reset} · 今日 ${today:.1f}"
                     if today is not None else reset)
-    elif target == "deepseek":
+    elif target in ("deepseek", "deepseek_api"):
         # v1.51：主数值是精确到分的账户余额（元），配行报赠送余额与档位；
         # 与大屏数值不染预警色（用户定稿：只有轨道外环变色），此处仅状态词着色。
-        value = info.get("deepseek_balance")
-        title, accent = "DeepSeek 余额", DEEPSEEK_BLUE
-        bonus = info.get("deepseek_bonus") or 0.0
+        # v1.53：deepseek_api = API Key 自己的余额（api.deepseek.com，CNY），
+        # 与平台账户余额分两槽；档位/配色/文案规则完全沿用。
+        if target == "deepseek":
+            value = info.get("deepseek_balance")
+            title = "DeepSeek 余额"
+            bonus = info.get("deepseek_bonus") or 0.0
+        else:
+            value = info.get("deepseek_api_balance")
+            title = "DeepSeek API 余额"
+            bonus = info.get("deepseek_api_granted") or 0.0
+        accent = DEEPSEEK_BLUE
         line_one = "充值余额" if bonus <= 0 else f"含赠送 ¥{bonus:.2f}"
         level = _deepseek_level(value)
         line_two = ("等待同步" if level is None
@@ -2288,9 +2525,14 @@ def create_detail_image(info, target, glass=False):
         meta_x = 84
 
     title_font = _load_font(ZH_FONT, 10 * s, ZH_WEIGHT)
+    # API 余额标题比平台余额长（「DeepSeek API 余额」90px），整卡仅 168px 宽，
+    # 标题缩到 9pt 并把配文列起点右移到标题之后，避免与右列文字相压。
+    if target == "deepseek_api":
+        title_font = _load_font(ZH_FONT, 9 * s, ZH_WEIGHT)
+        meta_x = max(meta_x, 12 + d.textlength(title, font=title_font) / s + 6)
     # value 可能是余额（元，两位小数）、剩余百分比，也可能是 MiMo 的会话
     # 状态词（中文，必须换中文字体——Segoe 没有 CJK 字形，会画成空白）
-    if target == "deepseek":
+    if target in ("deepseek", "deepseek_api"):
         value_font = _load_font(NUM_FONT, 22 * s)
         value_text = ("¥--" if value is None
                       else f"¥{max(0.0, float(value)):.2f}")
@@ -2304,15 +2546,16 @@ def create_detail_image(info, target, glass=False):
         value_font = _load_font(NUM_FONT, 22 * s)
         value_text = f"{max(0, min(100, value)):.0f}%"
     meta_font = _load_font(ZH_FONT, 9 * s, ZH_WEIGHT)
-    if target == "deepseek":
+    if target in ("deepseek", "deepseek_api"):
         # 金额列比百分比宽：按实际文本宽度右移配行起点，长余额不压配文；
         # 极长余额再缩一号字号（罕见，兜底防溢出 168px 卡宽）
+        base_meta_x = meta_x
         value_w = d.textlength(value_text, font=value_font) / s
         meta_x = max(meta_x, 12 + value_w + 8)
         if meta_x > 108:
             value_font = _load_font(NUM_FONT, 18 * s)
             value_w = d.textlength(value_text, font=value_font) / s
-            meta_x = max(84, 12 + value_w + 8)
+            meta_x = max(base_meta_x, 12 + value_w + 8)
     d.text((12 * s, 8 * s), title, font=title_font, fill=TEXT_SUB)
     d.text((12 * s, 25 * s), value_text, font=value_font,
            fill=TEXT_DIM if value is None else accent)
@@ -2650,6 +2893,13 @@ class GLMWidget:
         self._deepseek_normal = deepseek_saved.get("normal")
         self._deepseek_bonus = deepseek_saved.get("bonus")
         self._deepseek_alert = None   # 上次已提醒的档位（None=未提醒，防重复弹窗）
+        # DeepSeek API Key 余额（v1.53，api.deepseek.com，人民币）：独立一槽、
+        # 独立告警档位；首次运行无缓存 → None → 呼吸圈中性灰、标签 "--"。
+        api_saved = saved.get("deepseek_api") or {}
+        self._deepseek_api_balance = api_saved.get("balance")
+        self._deepseek_api_topup = api_saved.get("topup")
+        self._deepseek_api_granted = api_saved.get("granted")
+        self._deepseek_api_alert = None
         self._pomo = _pomo_state()
         self._dim = 0.0           # 番茄钟闪烁调光系数 0~1（正弦淡出）
         self._blinking = False
@@ -2809,6 +3059,11 @@ class GLMWidget:
                     "balance": self._deepseek_balance,
                     "normal": self._deepseek_normal,
                     "bonus": self._deepseek_bonus,
+                },
+                "deepseek_api": {
+                    "balance": self._deepseek_api_balance,
+                    "topup": self._deepseek_api_topup,
+                    "granted": self._deepseek_api_granted,
                 },
             },
         }
@@ -3233,6 +3488,9 @@ class GLMWidget:
             # v1.51：DeepSeek 余额卡（精确到分；档位词按颜色提示）
             "deepseek_balance": self._deepseek_balance,
             "deepseek_bonus": self._deepseek_bonus,
+            # v1.53：DeepSeek API Key 余额卡（人民币；独立于平台账户余额）
+            "deepseek_api_balance": self._deepseek_api_balance,
+            "deepseek_api_granted": self._deepseek_api_granted,
             # v1.45：MiMo 不显示用量，详情卡只报会话状态（与呼吸灯同一语义）
             "mimo_activity": self._activity.get("mimo"),
             "pomo_label": p["label"],
@@ -3258,6 +3516,7 @@ class GLMWidget:
         values = {
             "glm": disp.get("glm", self._token_remaining),
             "deepseek": self._deepseek_balance,
+            "deepseek_api": self._deepseek_api_balance,
         }
         for slug, c in self._codex.items():
             key = "codex" if not slug else f"codex:{slug}"
@@ -3320,6 +3579,16 @@ class GLMWidget:
                 f"（充值 ¥{(self._deepseek_normal or 0.0):.2f}"
                 f" + 赠送 ¥{(self._deepseek_bonus or 0.0):.2f}，"
                 f"{_DEEPSEEK_LEVEL_LABELS.get(_deepseek_level(self._deepseek_balance), '--')}）")
+        if "deepseek_api" in self._dead:
+            parts.append("DeepSeek API 余额: API 无响应，图标已暂时摘除（恢复后自动回归）")
+        elif self._deepseek_api_balance is None:
+            parts.append("DeepSeek API 余额: 无数据（未找到 API Key 凭据 / 接口失败）")
+        else:
+            parts.append(
+                f"DeepSeek API 余额: ¥{self._deepseek_api_balance:.2f}"
+                f"（充值 ¥{(self._deepseek_api_topup or 0.0):.2f}"
+                f" + 赠送 ¥{(self._deepseek_api_granted or 0.0):.2f}，"
+                f"{_DEEPSEEK_LEVEL_LABELS.get(_deepseek_level(self._deepseek_api_balance), '--')}）")
         # v1.45：MiMo 不显示用量，tooltip 只报会话状态
         _mimo_states = {"busy": "忙", "blocked": "等待输入", "idle": "空闲"}
         parts.append("MiMo: 会话"
@@ -3329,6 +3598,10 @@ class GLMWidget:
         self.root.tooltip_text = " | ".join(parts)
         if self._panel_visible:
             self._render_panel()
+        # v1.53：鲸鱼 API 槽的呼吸圈需要连续的相位帧；_render 首帧/复活帧
+        # 都会走到这里，按需启动共享呼吸循环（_activity_anim 标志防重入）。
+        if not self._activity_anim:
+            self._ensure_activity_anim()
 
     # 数值缓动动画 ------------------------------------------------
     def _set_targets(self, **kw):
@@ -3434,6 +3707,8 @@ class GLMWidget:
                 self._refresh_source(key, schedule=False)
         if "deepseek" not in DISABLED_SOURCES:
             self._refresh_source("deepseek", schedule=False)
+        if "deepseek_api" not in DISABLED_SOURCES:
+            self._refresh_source("deepseek_api", schedule=False)
         for slug, home in CODEX_PROFILES:
             key = self._codex_key(slug)
             if key not in DISABLED_SOURCES:
@@ -3449,6 +3724,9 @@ class GLMWidget:
         elif key == "deepseek":
             self._spawn_fetch("deepseek", fetch_deepseek_balance,
                               self._apply_deepseek_balance)
+        elif key == "deepseek_api":
+            self._spawn_fetch("deepseek_api", fetch_deepseek_api_balance,
+                              self._apply_deepseek_api_balance)
         elif key and key.startswith("codex"):
             slug = key.split(":", 1)[1] if ":" in key else ""
             home = dict(CODEX_PROFILES).get(slug)
@@ -3567,6 +3845,28 @@ class GLMWidget:
             self._save_state(throttle=True)
         self._render()
 
+    def _apply_deepseek_api_balance(self, balance):
+        """UI 线程应用 DeepSeek API Key 余额（v1.53，api.deepseek.com CNY）。
+
+        与 _apply_deepseek_balance 同语义：`{"balance": None}` = 无 API Key
+        凭据（保持挂载 `--`，不计失败）；带数值 = 落地并按档位告警一次；
+        None = 接口失败，计入无响应探测。"""
+        self._last_refresh = datetime.now().strftime("%H:%M:%S")
+        self._note_fetch_result("deepseek_api", balance is not None)
+        if balance and balance.get("balance") is not None:
+            self._deepseek_api_balance = float(balance["balance"])
+            self._deepseek_api_topup = float(balance.get("topup") or 0.0)
+            self._deepseek_api_granted = float(balance.get("granted") or 0.0)
+            level = _deepseek_level(self._deepseek_api_balance)
+            if level in ("yellow", "red") and level != self._deepseek_api_alert:
+                name = ("DeepSeek API 余额不足" if level == "red"
+                        else "DeepSeek API 余额偏低")
+                notify_windows(name, f"当前余额 ¥{self._deepseek_api_balance:.2f}，"
+                                     f"{_DEEPSEEK_LEVEL_LABELS[level]}")
+            self._deepseek_api_alert = level
+            self._save_state(throttle=True)
+        self._render()
+
     def _apply_codex_usage(self, codex, slug=""):
         """UI 线程应用 Codex 抓取结果；失败时保持既有读数，从未有过数据
         则保持 None（虚线空环，不伪造读数）。slug 区分多账号。"""
@@ -3653,23 +3953,36 @@ class GLMWidget:
         else:
             notify_windows(f"{name} 会话结束", "agent 已停止工作，去看看结果吧～")
 
+    def _api_breath_active(self):
+        """v1.53：鲸鱼 API 槽的呼吸圈此刻是否真的画在轨上（决定循环是否续跑）。"""
+        if "deepseek_api" not in SLOT_KEYS or "deepseek_api" in DISABLED_SOURCES:
+            return False
+        if "deepseek_api" in self._dead:
+            return False
+        if self._hidden or self._sliding_out:
+            return False
+        return True
+
     def _ensure_activity_anim(self):
-        """闲忙叠加动画：有源忙/阻塞时 100–120ms 一帧驱动呼吸灯柔光，
-        全部空闲即停；相位取墙钟，帧率无关。"""
+        """共享呼吸动画循环：有源忙/阻塞（会话呼吸灯），或鲸鱼 API 槽
+        （外围呼吸圈）在轨时，100–120ms 一帧；两者都不需要即停。相位取
+        墙钟，帧率无关。"""
         if self._activity_anim:
             return
-        if not any(state in ("busy", "blocked") for state in self._activity.values()):
+        busy = any(state in ("busy", "blocked") for state in self._activity.values())
+        if not busy and not self._api_breath_active():
             return
         self._activity_anim = True
         self._activity_anim_tick()
 
     def _activity_anim_tick(self):
         states = set(self._activity.values())
-        if not states & {"busy", "blocked"}:
+        busy = bool(states & {"busy", "blocked"})
+        if not busy and not self._api_breath_active():
             self._activity_anim = False
             return
         self._render()
-        delay = 100 if "busy" in states else 120
+        delay = 100 if busy else 120
         self.root.after(delay, self._activity_anim_tick)
 
     # 显示开关 ---------------------------------------------------------

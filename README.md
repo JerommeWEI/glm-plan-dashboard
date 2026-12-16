@@ -1,19 +1,25 @@
-# GLM Plan Dashboard v1.52
+# GLM Plan Dashboard v1.53
 
-GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 余额和番茄钟四个图标。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
+GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额和番茄钟五个图标（v1.53）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
 
 ## 预览
 
 ![历史版本的深色胶囊状态轨与单项详情卡片](docs/sidebar-preview.png)
 
 ![v1.51 状态轨四槽与 DeepSeek 余额档位（实机渲染）](docs/v151-preview.png)
-*当前四槽：GLM 换黑白 Z 标；DeepSeek 槽画满环、按余额档位着色，环下显示整数元（>¥50 蓝 / ¥5–50 亮黄 / ≤¥5 亮红），鲸鱼图标恒为品牌蓝*
+*v1.51 四槽：GLM 换黑白 Z 标；DeepSeek 槽画满环、按余额档位着色，环下显示整数元（>¥50 蓝 / ¥5–50 亮黄 / ≤¥5 亮红），鲸鱼图标恒为品牌蓝*
 
 ![v1.51 实机四槽与 DeepSeek 余额悬停卡](docs/v151-live-deepseek.png)
 *实机截图：GLM 黑白 Z、Codex、DeepSeek 蓝环余额槽、番茄钟；悬停 DeepSeek 槽弹出「充值余额 + 余额 + 档位词」详情卡*
 
 ![v1.52 重启后默认落回主显示器右缘（实机）](docs/v152-primary-restart.png)
 *实机截图：重启后状态轨落回主屏右缘（主屏 2560×1440，窗口位于 x=2513,y=620），四槽读数正常*
+
+![v1.53 五槽状态轨与 DeepSeek API 余额悬停卡（实机）](docs/v153-live-deepseek-api.png)
+*实机截图（v1.53）：第一只鲸鱼槽后新增第二只鲸鱼槽（U 底 + 敲键盘的鲸鱼宠物，最外围呼吸圈），环下显示 API 余额整数元；悬停卡给精确到分的余额、充值/赠送拆分与档位词*
+
+![v1.53 鲸鱼槽呼吸环三档配色（渲染示意）](docs/v153-balance-states.png)
+*最外围呼吸圈按 API 余额档位着色：>¥50 正常蓝环 / ¥5 < 余额 ≤ ¥50 亮黄环 / ≤¥5 亮红环（¥196.58 / ¥37.20 / ¥3.40 三档渲染示意）*
 
 ![v1.33 呼吸灯闲忙指示与柔光彗星额度环](docs/v133-breathing-preview.png)
 *历史预览（v1.33 三槽时期）；busy=整环白色呼吸灯（左峰值/右谷值）· 琥珀柔光=等你输入 · 彗星渐隐额度环无端点*
@@ -29,13 +35,14 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 - **启动默认落在主显示器**（v1.49，v1.52 收紧）：首启（无 `ui_state.json`）、记忆位置在副屏、或所在屏已拔掉/改布局时，卡片贴主屏右缘悬空 8px、竖直居中；只有仍落在主屏内的记忆位置才恢复（`ui_state.json` 的 `x`/`y`/`side`）。运行期仍可拖到任意屏并贴该屏边缘停靠，重启回到主屏。该启动需求同时写在 `main.py` 文件头与多屏定位段
 - **hover 详情面板**：悬停单个图标 0.3 秒，在其靠屏内一侧展开 168×64 的局部详情卡片；切换图标只更新对应项，离开轨道和卡片 0.3 秒后收起
 
-**状态轨（当前四槽）**
-- 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额和番茄阶段剩余（44×252）。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
+**状态轨（当前五槽）**
+- 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额、DeepSeek API 余额和番茄阶段剩余（44×312）。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
 - GLM / Codex 的平台主色不随额度变化，低于 40% 时用橙色小点提示，低于 15% 时用红色小点提示；精确百分比、重置时间、Codex 周绝对值（$已用/$上限）与今日消耗保留在 hover 详情中（GLM 周额度一并显示）。**DeepSeek 槽例外**（v1.51）：不显示百分比，环画满、整圈按余额档位着色，环下写整数元——只有外环随预警变色，蓝盘白鲸鱼图标恒为品牌蓝。
+- **DeepSeek API 余额槽（v1.53）**：第一只鲸鱼槽后的第二只鲸鱼，底盘为蓝紫渐变圆角方块 + 半透明大写 U 水印 + 敲键盘的鲸鱼宠物；价格是 DeepSeek API 余额（人民币）。最外围一圈呼吸灯按同一档位口径变色：>¥50 蓝 / ¥5<余额≤¥50 亮黄 / ≤¥5 亮红，周期 2.4s。
 - GLM 图标（v1.51）改为黑白 Z 标：深色圆角方块 + 白色 Z 字标，取自 z.ai 官方 logo 的三块白色形状（顶横杠 / 斜主干 / 右下钩），在 12px 图标尺寸下与洋红终端符、蓝底鲸鱼、沙漏形成明确区分。
 - Codex 中转不可用时显示灰色虚线占位环，真实额度耗尽仍是红色警示点；番茄非工作时段使用灰色沙漏环，不把它误报为额度耗尽。
 - 主轨只在状态变化时重绘：番茄钟每秒一帧、额度刷新后的缓动才 30fps，保留原有离屏 Pillow + Win32 分层窗口路径，无额外运行时依赖。
-- GLM 走平台用量接口、默认 Codex 走中转站 `/v1/usage`、DeepSeek 走平台账户余额接口；各源独立线程拉取与落地，任一源超时不拖慢其余源的 UI 更新。活跃时每 5 分钟刷新，空闲时每 10 分钟刷新。
+- GLM 走平台用量接口、默认 Codex 走中转站 `/v1/usage`、DeepSeek 账户余额走平台账户接口、DeepSeek API 余额走 `api.deepseek.com/user/balance`（v1.53）；各源独立线程拉取与落地，任一源超时不拖慢其余源的 UI 更新。活跃时每 5 分钟刷新，空闲时每 10 分钟刷新。
 
 **Codex 用量源（v1.28）**
 - 数据来自 Codex CLI 所配中转站（`~/.codex/config.toml` 顶层 `model_provider` 指向供应商的 `base_url`，白名单 `uapi.ccwu.cc`；key 为 `~/.codex/auth.json` 的 `OPENAI_API_KEY`，Bearer 鉴权），请求 `GET {base}/v1/usage`
@@ -49,6 +56,12 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 - 轨道只显示 `¥306` 这样的整数元，不显示百分比；悬停详情给精确到分的总额 + 充值/赠送拆分 + 档位词（状态词着色，大数值保持品牌蓝）。跌破黄色/红色阈值各弹一次 Windows 通知，充回余额后自动复位，下次再跌破再提醒。
 - 未登录 DSH（找不到凭据）时是「未接入」而非故障：槽位保持挂载，显示 `--`、tooltip 写明原因，不计入无响应；接口/网络失败才计入 `DEAD_AFTER=12` 轮无响应，之后整槽摘牌，周期探测成功一次即挂回。
 - 点击 DeepSeek 槽单刷余额，与其它源同一退避/告警/读数持久化机制（`ui_state.json` 的 `readings.deepseek`）。
+
+**DeepSeek API 余额源（v1.53）**
+- 第二只鲸鱼槽的数据来自 `GET https://api.deepseek.com/user/balance`（`Authorization: Bearer <DEEPSEEK_API_KEY>`），取 `balance_infos` 中 `currency == "CNY"` 的那一项：`total_balance`（总余额）、`topped_up_balance`（充值余额）、`granted_balance`（赠送余额）。只读 `$DSH_HOME/.credentials.yaml` 顶层 `refs.DEEPSEEK_API_KEY`，每次抓取现读，token 不复制、不落盘、不打印、不进异常日志；缺失时槽位保持挂载显示 `--`。
+- 图标 = U 底圆角渐变方块 + 敲键盘的鲸鱼宠物（`assets/deepseek-api-whale.svg/.png`）；**价格为人民币的 API 余额**。最外围加一圈呼吸灯（周期 2.4s，与活动呼吸同频），颜色按同一档位口径：`> ¥50` 正常蓝环 / `¥5 < 余额 ≤ ¥50` 亮黄环 / `≤ ¥5` 亮红环；环下显示整数元，精确金额放 hover 卡（总额 + 充值/赠送拆分 + 档位词）。
+- 环色判定、档位词与轨道显示共用四舍五入的整数元；跌破黄/红阈值各弹一次 Windows 通知，充回自动复位。它和第一只鲸鱼槽（v1.51 DeepSeek 账户余额，凭据取 DSH 登录态）是**两个独立余额源**，各走各的凭据与刷新；点击 API 槽单独刷新，读数存 `ui_state.json` 的 `readings.deepseek_api`。
+
 
 **MiMo 槽（已停用，以下为历史实现）**
 - 停用前只显示会话状态：环画暗色轨道，hover 详情卡报告忙 / 等待 / 空闲；不显示用量。
@@ -113,6 +126,11 @@ C:\Windows\explorer.exe "E:\GIT_Space\glm-plan-dashboard\launch-dashboard.vbs"
 在沙盒里直接 `wscript launch-dashboard.vbs`、`pythonw main.py` 或 `schtasks` 均不可行（前两者被 Job 连坐回收，后者被沙盒拦截）。从 Git Bash 直接调 explorer 传中文路径可能因参数编码丢失而不触发，改用 `powershell Start-Process explorer.exe -ArgumentList "<vbs 路径>"`。进程在跑但看不到悬浮窗时，先检查它是否缩成了屏缘 6px 细条（鼠标触及该侧屏缘即滑出），位置记忆在 `ui_state.json`。
 
 ## 更新日志
+
+### v1.53
+- **新增 DeepSeek API 余额鲸鱼槽**：状态轨由四槽扩到五槽（44×252 → 44×312，槽距仍 60，顺序 GLM / Codex / DeepSeek / DeepSeek API / 番茄）。图标 = 蓝紫渐变圆角方块 + 大写 U 底 + DSH 右下角敲键盘的鲸鱼宠物（`assets/deepseek-api-whale.svg/.png`）；环下显示 API 余额整数元，悬停卡给精确到分的总额 + 充值/赠送拆分 + 档位词。
+- **呼吸圈与档位色**：在第二只鲸鱼槽最外围画一圈呼吸灯（半径 17.5、线宽 1.8、周期 2.4s），颜色沿用同一档位函数：`> ¥50` 蓝 `#4D6BFE` / `¥5 < 余额 ≤ ¥50` 亮黄 `#FFD60A` / `≤ ¥5` 亮红 `#FF453A`；无数据时用灰色占位呼吸环。跌破阈值弹一次通知，充回自动复位。
+- **数据源**：`GET https://api.deepseek.com/user/balance`，Bearer 取 `$DSH_HOME/.credentials.yaml` 的 `refs.DEEPSEEK_API_KEY`，解析 `balance_infos` 中 CNY 钱包的 `total_balance` / `topped_up_balance` / `granted_balance`。它与 v1.51 的 DeepSeek 账户余额槽相互独立，读数分别落 `readings.deepseek` 与 `readings.deepseek_api`。
 
 ### v1.52
 - **启动默认回主显示器**：`_restore_pos` 只恢复仍落在主显示器上的记忆位置；首启、上次停在副屏或所在屏已拔/改布局时，重启直接贴主屏右缘默认落点（悬空 8px、竖直居中），不再被副屏记忆带走。运行期跨屏拖动/贴边停靠不变。启动主屏需求已写入 `main.py` 文件头与多屏显示器感知段。
