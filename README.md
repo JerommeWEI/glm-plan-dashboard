@@ -1,6 +1,6 @@
-# GLM Plan Dashboard v1.58
+# GLM Plan Dashboard v1.60
 
-GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额、OpenGo 订阅和番茄钟六个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何；v1.55 线宽加倍到 3.6px，DeepSeek 两槽按 DSH 调用态叠冷白呼吸环；v1.56 被调用鲸鱼的 busy 动画同款；v1.57 两条鲸鱼各自独立判 busy，只亮被调用的那一条；v1.58 在 API 鲸鱼之后新增 OpenGo 订阅槽，三档额度取最紧一个显示）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
+GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额、OpenGo 订阅和番茄钟六个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何；v1.55 线宽加倍到 3.6px，DeepSeek 两槽按 DSH 调用态叠冷白呼吸环；v1.56 被调用鲸鱼的 busy 动画同款；v1.57 两条鲸鱼各自独立判 busy，只亮被调用的那一条；v1.58 在 API 鲸鱼之后新增 OpenGo 订阅槽，三档额度取最紧一个显示；v1.59 会话活动改增量扫描、状态轨改瓦片缓存渲染并删除已停用的 MiMo 代码；v1.60 精简代码，main.py 2883 行）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
 
 ## 预览
 
@@ -60,7 +60,7 @@ GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹�
 - **hover 详情面板**：悬停单个图标 0.3 秒，在其靠屏内一侧展开 168×64 的局部详情卡片；切换图标只更新对应项，离开轨道和卡片 0.3 秒后收起
 
 **状态轨（当前六槽）**
-- 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额、DeepSeek API 余额、OpenGo 订阅最紧窗口剩余和番茄阶段剩余（44×372）。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
+- 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额、DeepSeek API 余额、OpenGo 订阅最紧窗口剩余和番茄阶段剩余（44×372）。`DISABLED_SOURCES = ("codex:bili",)` 同时关闭对应槽位、周期刷新与闲忙通知；保留本地账号目录（MiMo 代码已于 v1.59 删除）。
 - GLM / Codex 的平台主色不随额度变化，低于 40% 时用橙色小点提示，低于 15% 时用红色小点提示；精确百分比、重置时间、Codex 周绝对值（$已用/$上限）与今日消耗保留在 hover 详情中（GLM 周额度一并显示）。**DeepSeek 槽例外**（v1.51）：不显示百分比，环画满、整圈按余额档位着色，环下写整数元——只有外环随预警变色，蓝盘白鲸鱼图标恒为品牌蓝。
 - **DeepSeek API 余额槽（v1.53）**：第一只鲸鱼槽后的第二只鲸鱼，底盘为蓝紫渐变圆角方块 + 半透明大写 U 水印 + 敲键盘的鲸鱼宠物；价格是 DeepSeek API 余额（人民币）。最外围一圈呼吸灯按同一档位口径变色：>¥50 蓝 / ¥5<余额≤¥50 亮黄 / ≤¥5 亮红，周期 2.4s。
 - **四个 LLM 槽外圈几何统一（v1.54，线宽 v1.55 ×2）**：GLM / Codex / DeepSeek 平台余额 / DeepSeek API 余额的外圈统一为半径 15px、线宽 1.8px（原 3.0px；v1.55 按用户「加粗一倍」改为 3.6px）；GLM / Codex 的 busy 冷白呼吸环改为直接复用第 4 槽的 `_draw_breath_ring`（2.4s、同相位、alpha 55→255、柔光 0.6→2.8×，原 2.2px / alpha 40→140）；第 4 槽鲸鱼底盘 22→18px、U 水印与宠物等比缩小，圈内留白 2.2→4.2px（线宽翻倍后 2.4px）。DeepSeek 两个鲸鱼槽在 v1.54 尚无闲忙信号，v1.55 已接 DSH 会话调用态 busy 呼吸；番茄钟（非 LLM）保持半径 15px / 线宽 3.0px。
@@ -69,7 +69,7 @@ GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹�
 - **OpenGo 订阅槽（v1.58）**：紧跟在 DeepSeek API 鲸鱼槽之后、番茄钟之前。图标 = 石墨圆底 + OpenCode 方框字标（白色方框 + 上镂空 / 下灰内芯）+ 青绿订阅环 `#2BC7B4`，与蓝鲸鱼的 U 底鲸鱼、GLM 黑白 Z、Codex 洋红终端符清楚区分。环的填充与环下百分比取 **rolling(5h) / weekly / monthly 三窗口里剩余最紧的一个**（`min(remaining)`），不是单一订阅窗口；剩余 `<20%` 环与数字转红（与 GLM / Codex 的红色小点阈值一致），环上仍按既有 `_draw_quota_badge` 画橙/红小点。悬停详情卡 168×64 三行列出每档剩余与各自重置时间（倒计时 / 时钟制可切换），标题右侧写最紧的是哪一档；读数来自 `ui_state.json` 的 `readings.opengo`。`activity.opengo` 由 DSH provider `opengo` 驱动 busy 冷白呼吸环（2.4s 同相位，与其它 LLM 槽同源）；busy 结束不弹 toast。
 - GLM 图标（v1.51）改为黑白 Z 标：深色圆角方块 + 白色 Z 字标，取自 z.ai 官方 logo 的三块白色形状（顶横杠 / 斜主干 / 右下钩），在 12px 图标尺寸下与洋红终端符、蓝底鲸鱼、沙漏形成明确区分。
 - Codex 中转不可用时显示灰色虚线占位环，真实额度耗尽仍是红色警示点；番茄非工作时段使用灰色沙漏环，不把它误报为额度耗尽。
-- 主轨只在状态变化时重绘：番茄钟每秒一帧、额度刷新后的缓动才 30fps，保留原有离屏 Pillow + Win32 分层窗口路径，无额外运行时依赖。
+- 主轨只在状态变化时重绘：番茄钟每秒一帧、额度刷新后的缓动才 30fps，保留原有离屏 Pillow + Win32 分层窗口路径，无额外运行时依赖。v1.59 起每槽渲染为 44×72 瓦片并按状态签名缓存（LRU 420）、底板按槽数缓存，整轨只做缓存合成；实测单帧 26.4ms → 0.08ms。
 - GLM 走平台用量接口、默认 Codex 走中转站 `/v1/usage`、DeepSeek 账户余额走平台账户接口、DeepSeek API 余额走 `api.deepseek.com/user/balance`（v1.53）、OpenGo 订阅走 `opencode.ai/zen/go/v1/usage`（v1.58）；各源独立线程拉取与落地，任一源超时不拖慢其余源的 UI 更新。活跃时每 5 分钟刷新，空闲时每 10 分钟刷新。
 
 **Codex 用量源（v1.28）**
@@ -98,11 +98,11 @@ GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹�
 - **凭据与计费备注**：`OPENGO_API_KEY` 与 DeepSeek 的 key 是两把独立凭据，查询只消耗该接口本身、不影响配额；`percent` 是整数（可能四舍五入），与网页控制台可能存在 ±1 的显示差。免费模型（如 `big-pickle`、`deepseek-v4-flash-free`）不计入此配额；到限后可切免费模型或改用 workspace 余额（`useBalance`）继续、余额消耗另计。
 - **验证**：实机 `fetch_opengo_usage()` 0.80s 返回三窗口（剩余 3.0 / 62.0 / 81.0，重置 2026-12-17 14:42:10 / 2026-12-21 08:00:00 / 2027-01-17 09:37:18，本地时间），与官方文档窗口定义一致；离线自测含解析坏值跳过、无 key 守卫、鉴权头、坏响应、活动态映射、6 槽渲染（44×372）、颜色阈值、详情卡倒计时/时钟/未配置/部分缺失，全部通过。渲染示意 `docs/v158-opengo-preview.png`；图标候选稿 `docs/opengo-icon-preview.png`。
 
-**MiMo 槽（已停用，以下为历史实现）**
+**MiMo 槽（已停用；代码已于 v1.59 删除，以下为历史记录）**
 - 停用前只显示会话状态：环画暗色轨道，hover 详情卡报告忙 / 等待 / 空闲；不显示用量。
 - 呼吸灯曾以 `mimocode.db` 主库及 `-wal` 的 mtime 判断活动；现在不扫描 MiMo 会话，也不显示这个槽位。
-- **用量抓取已停用但代码保留**（`fetch_mimo_usage` 一整段：官方接口 + 本机账本 + 官方基线）：v1.43 曾接通官方平台接口 `GET platform.xiaomimimo.com/api/v1/tokenPlan/usage`（cookie 鉴权，与控制台逐位一致），但那份平台会话 cookie 是浏览器静默续期的短命凭证、拷出来约一天就过期，反复补 cookie 不划算。要恢复用量显示，把 `create_widget_image` / `create_detail_image` 的 mimo 分支改回读 `values["mimo"]`、并在 `_do_refresh` 里重新 `spawn_fetch(mimo)` 即可
-- `config.json` 的 `mimo` 段（`url` / `token` / `auth` / `budget` / `baseline_*`）现在**不会被读取**，留着只是为了恢复用量时少配一次；介意的话可以整段删掉
+- **用量抓取在 v1.48 停用**：v1.43 曾接通官方平台接口 `GET platform.xiaomimimo.com/api/v1/tokenPlan/usage`（cookie 鉴权，与控制台逐位一致），但平台会话 cookie 是浏览器静默续期的短命凭证、拷出来约一天就过期，反复补 cookie 不划算。v1.59 删除了整套 MiMo 抓取、活动与绘制代码（`fetch_mimo_usage`、`_fetch_mimo_local`、`_fetch_mimo_remote`、`_draw_mimo_mark` 等，约 500 行）。
+- `config.json` 的 `mimo` 段（`url` / `token` / `auth` / `budget` / `baseline_*`）现在**不会被读取**，留着只是历史配置；介意的话可以整段删掉。
 
 **番茄工作闹钟（下段）**
 - 锚定作息表：工作日 9:00–11:30、13:30–18:00 两个时段内连续跑「45 分钟工作 ↔ 15 分钟休息」；时段尾自然截断（上午 11:00–11:30、下午 17:30–18:00 为 30 分钟收尾工作段，倒计时递减到 0 正好落在午休/下班边界）
@@ -161,6 +161,16 @@ C:\Windows\explorer.exe "E:\GIT_Space\glm-plan-dashboard\launch-dashboard.vbs"
 在沙盒里直接 `wscript launch-dashboard.vbs`、`pythonw main.py` 或 `schtasks` 均不可行（前两者被 Job 连坐回收，后者被沙盒拦截）。从 Git Bash 直接调 explorer 传中文路径可能因参数编码丢失而不触发，改用 `powershell Start-Process explorer.exe -ArgumentList "<vbs 路径>"`。进程在跑但看不到悬浮窗时，先检查它是否缩成了屏缘 6px 细条（鼠标触及该侧屏缘即滑出），位置记忆在 `ui_state.json`。
 
 ## 更新日志
+
+### v1.60
+- **代码精简**：用 `ast.parse` → 去 docstring → `ast.unparse` 重新生成 main.py（保留一份精简模块头注释），v1.58 的 4628 行 → **2883 行**（-37.7%），225272 → 122077 字节；相对 v1.57 基线 4323 行 = 66.7%，未达「压到 50%」目标。删除了重复空行、注释、冗余括号与 docstring；行为不变：`docs/opengo-v158-selftest.py` 全过，与 v1.59 的 `create_widget_image` 全相位像素对比 0 diff。
+- **重启实测（v1.60 / pid 34976）**：25s 窗口 CPU 0.453s → **1.8% 单核**；RSS 90.3MB、USS 67.8MB；实机六槽 + OpenGo 悬停卡截图 `docs/v160-live.png`（5h 剩 3% / 周 62% / 月 81%）。
+
+### v1.59
+- **会话活动扫描增量解析**：`_dsh_activity_cache` 按 path 记 `{mtime_ns, size, pos, pending, provider, turn_open}`；`_dsh_session_turn_state` 只在文件变化时从上次解压字节位置继续（`zstd` 流式解压增量），新增 `_dsh_parse_events` / `_dsh_session_full_scan`；新 size 小于已读位置时视为截断重扫。每 15s 才做一次全目录枚举（`_DSH_FULL_SCAN_TTL = 15.0`，`_dsh_session_hot_entries`），其余轮次只 `os.scandir` 16 个 workspace 目录（约 1.2ms）；`_newest_mtime` 改用 scandir 递归。
+- **渲染瓦片缓存**：`_draw_slot_tile` 每槽 44×72 RGBA 瓦片（3× 超采样后 LANCZOS），`_slot_tile_key` 状态签名 + 动画 step → `_SLOT_TILE_CACHE` LRU 420 张；底板 `_rail_background` / `_rail_background_big` 按槽数缓存；`create_widget_image` 只做底板拷贝 + 槽瓦片 paste。实测单帧 26.4ms → 0.08ms（busy 中位），输出与 v1.58 逐像素一致（全相位 0 diff）。
+- **删除 MiMo 死代码**（v1.48 起停用）：`_fetch_mimo_local` / `_fetch_mimo_remote` / `fetch_mimo_usage` / `_draw_mimo_mark` / `_mimo_*` 及 GLMWidget 的 mimo 分支，`DISABLED_SOURCES` 只剩 `codex:bili`；main.py -585 行 → 4237 行（提交 1566109）。
+- **实测**：CPU 34% → 1.8% 单核（约 17×）；磁盘读 2.3MB/s → 368B/s；RSS 140MB → 95MB。presence_lock 仍在进程内嵌入（内存目标 ≤70MB 未达成）。
 
 ### v1.58
 - **新增 OpenGo 订阅槽（第 5 个 LLM 槽）**：插在 DeepSeek API 鲸鱼槽之后、番茄钟之前；状态轨 44×312 → 44×372（槽距 60，顺序 GLM / Codex / DeepSeek / DeepSeek API / OpenGo / 番茄）。`_SLOT_KEYS` 加 `"opengo"`，`DSH_PROVIDER_TO_SLOT` 加 `opengo → opengo`，`_scan_deepseek_activity` 初始状态补 `opengo: idle`，`_apply_activity` 不为其 busy→idle 弹 toast。
