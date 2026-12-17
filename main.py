@@ -1,17 +1,22 @@
-"""GLM + Codex + DeepSeek + OpenGo 悬浮小组件 + 番茄工作闹钟（v1.60）。
+"""GLM + Codex + DeepSeek + OpenGo 悬浮小组件 + 番茄工作闹钟（v1.62）。
 
 状态轨：GLM 额度、Codex 周额度（可多账号）、DeepSeek 账户余额、DeepSeek API 余额、
-OpenGo 订阅（rolling 5h / weekly / monthly 三窗口最紧剩余）、番茄阶段。
+OpenGo 订阅（与 GLM 同口径：主环/大数字 = rolling 5h 剩余，悬停卡 = 周额度 + 5h 重置）、番茄阶段。
 Win11 Acrylic 玻璃、贴左/右屏幕缘、悬停展开详情卡（倒计时/时刻两种重置时间显示）。
 
-v1.59 性能：会话日志增量 zstd 扫描（15 s 全枚举）、scandir 最新 mtime、槽瓦片按状态
-签名缓存渲染（整轨 = 缓存底板 + 6 张瓦片）；拆除停用的 MiMo 代码。
-v1.60：AST 压缩（去注释/docstring、去冗余空白），并把只读的页面文档保留在 README。
+v1.59 性能：scandir 最新 mtime、槽瓦片按状态签名缓存渲染（整轨 = 缓存底板 + 6 张瓦片）；
+拆除停用的 MiMo 代码。v1.60：AST 压缩（去注释/docstring、去冗余空白），页面文档保留在 README。
+v1.61 独立运行：不再读取 DSH 凭据库与会话日志；DeepSeek / OpenGo 凭据改读项目本地
+config.json（环境变量兜底），DeepSeek / OpenGo 不再有调用呼吸忙闲信号。
+v1.62 OpenGo 与 GLM 同口径：主环与悬停卡大数字取 5h(rolling) 剩余，卡片第 1 行周额度、
+第 2 行 5h 重置倒计时（文案与 GLM 同源）；monthly 仍解析入 state，但不参与显示。
 
 结构（自上而下）：Windows 外观/配置读取 → 各源 fetch → 本地会话闲忙扫描 → 番茄状态
 → 图标/详情/菜单绘制 → 分层窗口 → 显示器/贴边几何 → GLMWidget 类（窗口与交互）
-→ 单实例与入口。凭据只从 DSH 凭据库 refs 段读取（DEEPSEEK_API_KEY / OPENGO_API_KEY），
-不复制不落盘；任何接口失败都保留既有读数，不伪造数字。
+→ 单实例与入口。凭据来源：GLM 走 ZCode/本地 config.json；DeepSeek 平台账户 token 读
+config.json 的 deepseek.account_token（或环境变量 DEEPSEEK_ACCOUNT_TOKEN）；DeepSeek API
+key 读 deepseek.api_key（或 DEEPSEEK_API_KEY）；OpenGo key 读 opengo.api_key（或 OPENGO_API_KEY）。
+任何接口失败都保留既有读数，不伪造数字。
 """
 
 import ctypes
@@ -283,42 +288,20 @@ DEEPSEEK_BALANCE_URL = 'https://platform.deepseek.com/api/v0/users/get_user_summ
 DEEPSEEK_BALANCE_MAX_BYTES = 65536
 DEEPSEEK_WARN_YUAN = 50.0
 DEEPSEEK_DANGER_YUAN = 5.0
-DEEPSEEK_CREDENTIAL_KEY = 'deepseek-account-platform/default'
-
-def _deepseek_credentials_path():
-    home = os.environ.get('DSH_HOME')
-    candidates = [Path(home) / '.credentials.yaml'] if home else []
-    candidates += [Path.home() / name / '.credentials.yaml' for name in ('.dsh-home', '.dsh', '.dsh-headless')]
-    for path in candidates:
-        if path.is_file():
-            return path
-    return None
+def _local_credential(section, key, env_name):
+    try:
+        with open(CONFIG_PATH, encoding='utf-8') as f:
+            cfg = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        cfg = {}
+    sec = cfg.get(section) if isinstance(cfg, dict) else None
+    value = sec.get(key) if isinstance(sec, dict) else None
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return (os.environ.get(env_name) or '').strip()
 
 def _deepseek_token():
-    path = _deepseek_credentials_path()
-    if path is None:
-        return ''
-    try:
-        lines = path.read_text(encoding='utf-8').splitlines()
-    except OSError:
-        return ''
-    record_indent = None
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        indent = len(line) - len(line.lstrip(' '))
-        if record_indent is None:
-            if stripped == f'{DEEPSEEK_CREDENTIAL_KEY}:':
-                record_indent = indent
-            continue
-        if indent <= record_indent:
-            break
-        if stripped.startswith('token:'):
-            token = stripped.split(':', 1)[1].strip().strip('\'"')
-            if token and (not token.startswith('<')):
-                return token
-    return ''
+    return _local_credential('deepseek', 'account_token', 'DEEPSEEK_ACCOUNT_TOKEN')
 
 def _deepseek_wallet_amount(wallets, currency='CNY'):
     total = 0.0
@@ -343,7 +326,7 @@ def _deepseek_wallet_amount(wallets, currency='CNY'):
 def fetch_deepseek_balance():
     token = _deepseek_token()
     if not token:
-        print('DeepSeek 余额: 未找到 DSH 账户凭据（DSH_HOME/.credentials.yaml）')
+        print('DeepSeek 余额: 未找到账户 token（config.json 的 deepseek.account_token 或环境变量 DEEPSEEK_ACCOUNT_TOKEN）')
         return {'balance': None}
     req = Request(DEEPSEEK_BALANCE_URL, headers={'x-dsh-auth-token': token, 'accept': 'application/json', 'x-client-bundle-id': '', 'x-client-locale': 'zh_CN', 'x-client-timezone-offset': '28800', 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143 Safari/537.36'})
     try:
@@ -377,36 +360,8 @@ def fetch_deepseek_balance():
     return {'balance': normal + bonus, 'normal': normal, 'bonus': bonus}
 DEEPSEEK_API_BALANCE_URL = 'https://api.deepseek.com/user/balance'
 DEEPSEEK_API_MAX_BYTES = 65536
-DEEPSEEK_API_KEY_REF = 'DEEPSEEK_API_KEY'
-
-def _dsh_credential_ref(ref_name):
-    path = _deepseek_credentials_path()
-    if path is None:
-        return ''
-    try:
-        lines = path.read_text(encoding='utf-8').splitlines()
-    except OSError:
-        return ''
-    refs_indent = None
-    for line in lines:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        indent = len(line) - len(line.lstrip(' '))
-        if refs_indent is None:
-            if stripped == 'refs:':
-                refs_indent = indent
-            continue
-        if indent <= refs_indent:
-            break
-        if stripped.startswith(ref_name + ':'):
-            value = stripped.split(':', 1)[1].strip().strip('\'"')
-            if value and (not value.startswith('<')):
-                return value
-    return ''
-
 def _deepseek_api_key():
-    return _dsh_credential_ref(DEEPSEEK_API_KEY_REF)
+    return _local_credential('deepseek', 'api_key', 'DEEPSEEK_API_KEY')
 
 def _deepseek_api_amount(raw):
     if isinstance(raw, bool):
@@ -420,7 +375,7 @@ def _deepseek_api_amount(raw):
 def fetch_deepseek_api_balance():
     key = _deepseek_api_key()
     if not key:
-        print('DeepSeek API 余额: 未找到 API Key 凭据（DSH_HOME/.credentials.yaml refs.DEEPSEEK_API_KEY）')
+        print('DeepSeek API 余额: 未找到 API Key（config.json 的 deepseek.api_key 或环境变量 DEEPSEEK_API_KEY）')
         return {'balance': None}
     req = Request(DEEPSEEK_API_BALANCE_URL, headers={'Authorization': f'Bearer {key}', 'accept': 'application/json', 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143 Safari/537.36'})
     try:
@@ -452,13 +407,12 @@ def fetch_deepseek_api_balance():
     granted = _deepseek_api_amount(cny.get('granted_balance')) or 0.0
     return {'balance': max(0.0, total), 'topup': topup, 'granted': granted}
 OPENGO_USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
-OPENGO_API_KEY_REF = 'OPENGO_API_KEY'
 OPENGO_USAGE_MAX_BYTES = 32768
 OPENGO_WINDOWS = ('rolling', 'weekly', 'monthly')
 OPENGO_WINDOW_LABELS = {'rolling': '5h', 'weekly': '周', 'monthly': '月'}
 
 def _opengo_api_key():
-    return _dsh_credential_ref(OPENGO_API_KEY_REF)
+    return _local_credential('opengo', 'api_key', 'OPENGO_API_KEY')
 
 def _parse_opengo_usage(body):
     if not isinstance(body, dict):
@@ -491,10 +445,48 @@ def _parse_opengo_usage(body):
         return None
     return {'windows': windows}
 
+def _opengo_display(windows):
+    """OpenGo 按 GLM 同口径取数：主环/大数字 = rolling(5h) 剩余，周额度 = weekly 剩余，重置时间 = rolling 的 reset_ts。monthly 不参与显示。"""
+    windows = windows if isinstance(windows, dict) else {}
+    rolling = windows.get('rolling') if isinstance(windows.get('rolling'), dict) else {}
+    weekly = windows.get('weekly') if isinstance(windows.get('weekly'), dict) else {}
+    return {'remaining': rolling.get('remaining'), 'reset_ts': float(rolling.get('reset_ts') or 0.0), 'weekly': weekly.get('remaining')}
+
+def _quota_short_tooltip(label, remaining, reset_ts, now=None):
+    """GLM / OpenGo 共用的短期剩余 tooltip 文案（带 h/m 倒计时）。"""
+    text = f'{label} 短期剩余: {remaining:.0f}%'
+    if reset_ts:
+        left = max(0, reset_ts - (time.time() if now is None else now))
+        h, rem = divmod(int(left), 3600)
+        text += f'（{h}h{rem // 60:02d}m 后重置）'
+    return text
+
+def _quota_tooltip_lines(label, short_remaining, short_reset_ts, weekly_remaining, now=None):
+    """GLM / OpenGo 共用的两行 tooltip：短期剩余（带倒计时）+ 周额度剩余。"""
+    if short_remaining is None:
+        lines = [f'{label} 短期剩余: --']
+    else:
+        lines = [_quota_short_tooltip(label, short_remaining, short_reset_ts, now)]
+    lines.append(f'{label} 周额度剩余: --' if weekly_remaining is None else f'{label} 周额度剩余: {weekly_remaining:.0f}%')
+    return lines
+
+def _quota_detail_lines(weekly_remaining, short_reset_ts, clock_mode, now=None):
+    """GLM / OpenGo 共用的悬停卡两行文案：周额度 + 短期重置倒计时。"""
+    line_one = '周额度 --' if weekly_remaining is None else f'周额度 {weekly_remaining:.0f}%'
+    if not short_reset_ts:
+        line_two = '等待同步'
+    elif clock_mode:
+        line_two = '重置 ' + datetime.fromtimestamp(short_reset_ts).strftime('%H:%M')
+    else:
+        left = max(0, int(short_reset_ts - (time.time() if now is None else now)))
+        hours, remainder = divmod(left, 3600)
+        line_two = f'重置 {hours}h{remainder // 60:02d}m'
+    return line_one, line_two
+
 def fetch_opengo_usage():
     key = _opengo_api_key()
     if not key:
-        print('OpenGo 订阅: 未找到 API Key 凭据（DSH_HOME/.credentials.yaml refs.OPENGO_API_KEY）')
+        print('OpenGo 订阅: 未找到 API Key（config.json 的 opengo.api_key 或环境变量 OPENGO_API_KEY）')
         return {'windows': None}
     req = Request(OPENGO_USAGE_URL, headers={'Authorization': f'Bearer {key}', 'accept': 'application/json', 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143 Safari/537.36'})
     try:
@@ -791,181 +783,6 @@ def scan_activity_states():
                 states[key] = 'blocked'
                 continue
         states[key] = 'idle'
-    states.update(_scan_deepseek_activity(now))
-    return states
-DSH_PROVIDER_TO_SLOT = {'deepseek-account': 'deepseek', 'deepseek-official': 'deepseek_api', 'deepseek': 'deepseek_api', 'opengo': 'opengo'}
-_dsh_activity_cache = {}
-
-def _dsh_session_entries():
-    cred = _deepseek_credentials_path()
-    entries = []
-    if cred is None:
-        return entries
-    stack = [os.fspath(cred.parent / 'sessions')]
-    while stack:
-        try:
-            with os.scandir(stack.pop()) as it:
-                for e in it:
-                    try:
-                        if e.is_dir(follow_symlinks=False):
-                            stack.append(e.path)
-                        elif e.name == 'session.v4.jsonl.zstd':
-                            st = e.stat()
-                            entries.append((e.path, st.st_mtime_ns, st.st_size))
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return entries
-
-def _dsh_parse_events(state, buf):
-    lines = (state['pending'] + buf).split(b'\n')
-    state['pending'] = lines.pop()
-    provider, turn_open = (state['provider'], state['turn_open'])
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            ev = json.loads(line)
-        except (ValueError, UnicodeDecodeError):
-            continue
-        typ = ev.get('type')
-        if typ == 'turn/start':
-            turn_open = True
-            provider = None
-        elif typ == 'turn/end':
-            turn_open = False
-        elif typ == 'assistant/message':
-            src = (ev.get('data') or {}).get('message', {}).get('source') or {}
-            p = src.get('provider')
-            if isinstance(p, str):
-                provider = p
-        elif typ == 'request/header':
-            cfg = ((ev.get('data') or {}).get('header') or {}).get('config') or {}
-            p = cfg.get('provider')
-            if isinstance(p, str):
-                provider = p
-    state['provider'] = provider
-    state['turn_open'] = turn_open
-
-def _dsh_session_turn_state(path, mtime_ns=None, size=None):
-    if mtime_ns is None or size is None:
-        try:
-            st = os.stat(path)
-        except OSError:
-            return (None, False)
-        mtime_ns, size = (st.st_mtime_ns, st.st_size)
-    cached = _dsh_activity_cache.get(path)
-    if cached is not None and cached['mtime_ns'] == mtime_ns and (cached['size'] == size):
-        return (cached['provider'], cached['turn_open'])
-    if cached is None or size <= cached['pos']:
-        state = {'pos': 0, 'pending': b'', 'provider': None, 'turn_open': False}
-        start = 0
-    else:
-        state = dict(cached)
-        start = cached['pos']
-    try:
-        import zstandard
-        dctx = zstandard.ZstdDecompressor()
-    except Exception:
-        return (cached['provider'], cached['turn_open']) if cached is not None else (None, False)
-    try:
-        with open(path, 'rb') as fh:
-            if start:
-                fh.seek(start)
-            reader = dctx.stream_reader(fh, read_across_frames=True)
-            try:
-                buf = reader.read()
-                pos = fh.tell()
-            finally:
-                reader.close()
-    except Exception:
-        if start == 0:
-            return (cached['provider'], cached['turn_open']) if cached is not None else (None, False)
-        return _dsh_session_full_scan(path, mtime_ns, size, cached, dctx)
-    _dsh_parse_events(state, buf)
-    state.update(pos=pos, mtime_ns=mtime_ns, size=size)
-    _dsh_activity_cache[path] = state
-    return (state['provider'], state['turn_open'])
-
-def _dsh_session_full_scan(path, mtime_ns, size, cached, dctx):
-    try:
-        with open(path, 'rb') as fh:
-            reader = dctx.stream_reader(fh, read_across_frames=True)
-            try:
-                buf = reader.read()
-                pos = fh.tell()
-            finally:
-                reader.close()
-    except Exception:
-        return (cached['provider'], cached['turn_open']) if cached is not None else (None, False)
-    state = {'pos': 0, 'pending': b'', 'provider': None, 'turn_open': False}
-    _dsh_parse_events(state, buf)
-    state.update(pos=pos, mtime_ns=mtime_ns, size=size)
-    _dsh_activity_cache[path] = state
-    return (state['provider'], state['turn_open'])
-_dsh_session_watch = {'entries': {}, 'dirs': set(), 'last_full': 0.0}
-_DSH_FULL_SCAN_TTL = 15.0
-
-def _dsh_session_hot_entries(now):
-    watch = _dsh_session_watch
-    entries = watch['entries']
-    if now - watch['last_full'] >= _DSH_FULL_SCAN_TTL or not entries:
-        entries.clear()
-        for path, mtime_ns, size in _dsh_session_entries():
-            entries[path] = (mtime_ns, size)
-        watch['dirs'] = {os.path.dirname(p) for p in entries}
-        watch['last_full'] = now
-    cred = _deepseek_credentials_path()
-    if cred is not None:
-        try:
-            with os.scandir(os.fspath(cred.parent / 'sessions')) as it:
-                workspaces = [e.path for e in it if e.is_dir(follow_symlinks=False)]
-        except OSError:
-            workspaces = []
-        for ws in workspaces:
-            try:
-                with os.scandir(ws) as it:
-                    for e in it:
-                        if not e.is_dir(follow_symlinks=False):
-                            continue
-                        if e.path in watch['dirs']:
-                            continue
-                        watch['dirs'].add(e.path)
-                        p = os.path.join(e.path, 'session.v4.jsonl.zstd')
-                        try:
-                            st = os.stat(p)
-                        except OSError:
-                            continue
-                        entries[p] = (st.st_mtime_ns, st.st_size)
-            except OSError:
-                continue
-    hot = []
-    now_ns = now * 1000000000.0
-    window_ns = ACTIVITY_BLOCKED_WINDOW * 1000000000.0
-    for path, (mtime_ns, size) in list(entries.items()):
-        if now_ns - mtime_ns > window_ns:
-            continue
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        mtime_ns, size = (st.st_mtime_ns, st.st_size)
-        entries[path] = (mtime_ns, size)
-        if now_ns - mtime_ns <= window_ns:
-            hot.append((path, mtime_ns, size))
-    return hot
-
-def _scan_deepseek_activity(now=None):
-    states = {'deepseek': 'idle', 'deepseek_api': 'idle', 'opengo': 'idle'}
-    now = time.time() if now is None else now
-    for path, mtime_ns, size in _dsh_session_hot_entries(now):
-        provider, turn_open = _dsh_session_turn_state(path, mtime_ns, size)
-        if not turn_open:
-            continue
-        slot = DSH_PROVIDER_TO_SLOT.get(provider)
-        if slot is not None:
-            states[slot] = 'busy'
     return states
 _workday_cache = {}
 
@@ -1470,15 +1287,6 @@ def _draw_slot_tile(key, i, n, values, pomo, dim, activity, now):
         draw_text(47, _fmt_deepseek_short(balance), TEXT_DIM if balance is None else TEXT_SUB)
         _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
         return img.resize((WIDGET_W, _SLOT_TILE_H), Image.LANCZOS)
-    if key == 'opengo':
-        remaining = values.get('opengo')
-        hot = remaining is not None and remaining < 20
-        _draw_ring(d, img, cx, cy, radius, llm_stroke, 0 if remaining is None else remaining / 100, RED if hot else OPENGO_AQUA, no_data=remaining is None)
-        _draw_opengo_mark(d, cx, cy, glyph_size)
-        _draw_quota_badge(d, cx, cy, radius, remaining)
-        _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
-        draw_percentage(47, remaining, RED if hot else None)
-        return img.resize((WIDGET_W, _SLOT_TILE_H), Image.LANCZOS)
     if key == 'pomo':
         stage_color = _stage_color(pomo['stage'])
         if dim:
@@ -1489,10 +1297,12 @@ def _draw_slot_tile(key, i, n, values, pomo, dim, activity, now):
         draw_percentage(47, pomo['progress'] * 100)
         return img.resize((WIDGET_W, _SLOT_TILE_H), Image.LANCZOS)
     remaining = values.get(key)
-    ring_color = GLM_BLUE if key == 'glm' else CODEX_MAGENTA
+    ring_color = GLM_BLUE if key == 'glm' else OPENGO_AQUA if key == 'opengo' else CODEX_MAGENTA
     _draw_ring(d, img, cx, cy, radius, llm_stroke, 0 if remaining is None else remaining / 100, ring_color, no_data=remaining is None)
     if key == 'glm':
         _draw_glm_mark(d, cx, cy, glyph_size)
+    elif key == 'opengo':
+        _draw_opengo_mark(d, cx, cy, glyph_size)
     elif remaining is None:
         draw_no_data_dash(cy)
     else:
@@ -1556,50 +1366,6 @@ def _create_strip_image(progress=0.0, side='right', height=WIDGET_H):
         d.rounded_rectangle([x0, y1 - fill_h, x1, y1], radius=1.5 * s, fill=color[:3] + (220,))
     return img.resize((WIDGET_W, height), Image.LANCZOS)
 
-def _opengo_reset_text(window, ts, clock_mode):
-    if not ts:
-        return '等待同步'
-    if clock_mode:
-        fmt = '%H:%M' if window == 'rolling' else '%m-%d %H:%M'
-        return datetime.fromtimestamp(ts).strftime(fmt) + ' 重置'
-    left = max(0, int(ts - time.time()))
-    days, rest = divmod(left, 86400)
-    if window == 'rolling' or days == 0:
-        hours, minutes = divmod(rest // 60, 60)
-        return f'{hours}h{minutes:02d}m 后重置'
-    return f'{days}天{rest // 3600}h 后重置'
-
-def _draw_opengo_detail_card(d, info, clock_mode, s):
-    windows = info.get('opengo_windows') or {}
-    tightest = info.get('opengo_tightest')
-    accent = OPENGO_AQUA
-    if tightest is not None:
-        rem = (windows.get(tightest) or {}).get('remaining')
-        if rem is not None and rem < 20:
-            accent = RED
-    title_font = _load_font(ZH_FONT, 9 * s, ZH_WEIGHT)
-    tag_font = _load_font(ZH_FONT, 8 * s, ZH_WEIGHT)
-    row_font = _load_font(ZH_FONT, 9 * s, ZH_WEIGHT)
-    d.text((12 * s, 6 * s), 'OpenGo 订阅', font=title_font, fill=TEXT_SUB)
-    tag_right = PANEL_W - 18 if info.get('pinned') else PANEL_W - 12
-    if tightest is not None:
-        tag = '最紧 ' + OPENGO_WINDOW_LABELS.get(tightest, tightest)
-    else:
-        tag = {'no_key': '未配置 Key', 'unauthorized': 'Key 未授权', 'no_subscription': '无订阅'}.get(info.get('opengo_note') or '', '')
-    if tag:
-        d.text((tag_right * s, 7 * s), tag, font=tag_font, fill=accent, anchor='ra')
-    for i, name in enumerate(OPENGO_WINDOWS):
-        y = 21 + 14 * i
-        item = windows.get(name)
-        remaining = item.get('remaining') if isinstance(item, dict) else None
-        label = OPENGO_WINDOW_LABELS[name]
-        if remaining is None:
-            text = f'{label} 剩余 -- · 等待同步'
-        else:
-            text = f"{label} 剩余 {remaining:.0f}% · {_opengo_reset_text(name, item.get('reset_ts') or 0, clock_mode)}"
-        d.text((12 * s, y * s), text, font=row_font, fill=accent if name == tightest else TEXT_SUB)
-    return accent
-
 def create_detail_image(info, target, glass=False):
     s = SS
     cw, ch = (PANEL_W * s, PANEL_H * s)
@@ -1608,27 +1374,16 @@ def create_detail_image(info, target, glass=False):
     d.rounded_rectangle([0, 0, cw - 1, ch - 1], radius=12 * s, fill=(24, 24, 27, 232), outline=HAIRLINE, width=2)
     d.line([(14 * s, 2 * s), ((PANEL_W - 14) * s, 2 * s)], fill=TOP_LIGHT, width=s)
     clock_mode = info.get('reset_clock')
-
-    def reset_text(ts):
-        if not ts:
-            return '等待同步'
-        if clock_mode:
-            return f"重置 {datetime.fromtimestamp(ts).strftime('%H:%M')}"
-        left = max(0, int(ts - time.time()))
-        hours, remainder = divmod(left, 3600)
-        return f'重置 {hours}h{remainder // 60:02d}m'
-    if target == 'opengo':
-        accent = _draw_opengo_detail_card(d, info, clock_mode, s)
-        if info.get('pinned'):
-            r = 2.5 * s
-            d.ellipse([cw - 12 * s - r, 9 * s - r, cw - 12 * s + r, 9 * s + r], fill=accent)
-        return img.resize((PANEL_W, PANEL_H), Image.LANCZOS)
     line_two_color = TEXT_DIM
     if target == 'glm':
         value = info['glm_remaining']
         title, accent = ('GLM 用量', GLM_BLUE)
-        line_one = f"周额度 {info['glm_weekly']:.0f}%"
-        line_two = reset_text(info['glm_reset_ts'])
+        line_one, line_two = _quota_detail_lines(info['glm_weekly'], info['glm_reset_ts'], clock_mode)
+        meta_x = 84
+    elif target == 'opengo':
+        value = info.get('opengo_remaining')
+        title, accent = ('OpenGo 订阅', OPENGO_AQUA)
+        line_one, line_two = _quota_detail_lines(info.get('opengo_weekly'), info.get('opengo_reset_ts'), clock_mode)
         meta_x = 84
     elif target.startswith('codex'):
         slug = target.split(':', 1)[1] if ':' in target else ''
@@ -2026,17 +1781,6 @@ class GLMWidget:
     def _visible_keys(self):
         return [k for k in SLOT_KEYS if k == 'pomo' or k not in self._dead]
 
-    def _opengo_tightest(self):
-        best_name, best_value = (None, None)
-        for name in OPENGO_WINDOWS:
-            item = self._opengo.get(name)
-            value = item.get('remaining') if isinstance(item, dict) else None
-            if value is None:
-                continue
-            if best_value is None or value < best_value:
-                best_name, best_value = (name, value)
-        return best_name
-
     def _layout(self):
         keys = self._visible_keys()
         return (keys, _slot_specs(keys))
@@ -2327,7 +2071,8 @@ class GLMWidget:
         target = self._panel_target
         codex_slug = target.split(':', 1)[1] if target.startswith('codex') and ':' in target else ''
         codex = self._codex.get(codex_slug, {}) if target.startswith('codex') else {}
-        info = {'glm_remaining': self._token_remaining, 'glm_reset_ts': self._quota_reset_ts, 'glm_weekly': self._weekly_remaining, 'codex_remaining': codex.get('remaining'), 'codex_weekly_used': (codex.get('weekly') or (0.0, 0.0))[0], 'codex_weekly_limit': (codex.get('weekly') or (0.0, 0.0))[1], 'codex_reset_ts': codex.get('reset_ts', 0), 'codex_today_cost': codex.get('today_cost'), 'deepseek_balance': self._deepseek_balance, 'deepseek_bonus': self._deepseek_bonus, 'deepseek_api_balance': self._deepseek_api_balance, 'deepseek_api_granted': self._deepseek_api_granted, 'opengo_windows': self._opengo, 'opengo_tightest': self._opengo_tightest(), 'opengo_note': self._opengo_note, 'pomo_label': p['label'], 'pomo_detail': detail, 'pomo_progress': p['progress'], 'pomo_stage': p['stage'], 'last_refresh': self._last_refresh, 'reset_clock': self._reset_clock, 'pinned': self._panel_pinned}
+        opengo_view = _opengo_display(self._opengo)
+        info = {'glm_remaining': self._token_remaining, 'glm_reset_ts': self._quota_reset_ts, 'glm_weekly': self._weekly_remaining, 'codex_remaining': codex.get('remaining'), 'codex_weekly_used': (codex.get('weekly') or (0.0, 0.0))[0], 'codex_weekly_limit': (codex.get('weekly') or (0.0, 0.0))[1], 'codex_reset_ts': codex.get('reset_ts', 0), 'codex_today_cost': codex.get('today_cost'), 'deepseek_balance': self._deepseek_balance, 'deepseek_bonus': self._deepseek_bonus, 'deepseek_api_balance': self._deepseek_api_balance, 'deepseek_api_granted': self._deepseek_api_granted, 'opengo_remaining': opengo_view['remaining'], 'opengo_reset_ts': opengo_view['reset_ts'], 'opengo_weekly': opengo_view['weekly'], 'pomo_label': p['label'], 'pomo_detail': detail, 'pomo_progress': p['progress'], 'pomo_stage': p['stage'], 'last_refresh': self._last_refresh, 'reset_clock': self._reset_clock, 'pinned': self._panel_pinned}
         return create_detail_image(info, target, glass=self._panel_glass)
 
     def _render_panel(self):
@@ -2339,8 +2084,8 @@ class GLMWidget:
 
     def _render(self):
         disp = self._disp
-        tightest_name = self._opengo_tightest()
-        opengo_value = self._opengo[tightest_name]['remaining'] if tightest_name is not None else None
+        opengo_view = _opengo_display(self._opengo)
+        opengo_value = opengo_view['remaining']
         values = {'glm': disp.get('glm', self._token_remaining), 'deepseek': self._deepseek_balance, 'deepseek_api': self._deepseek_api_balance, 'opengo': disp.get('opengo', opengo_value)}
         for slug, c in self._codex.items():
             key = 'codex' if not slug else f'codex:{slug}'
@@ -2362,12 +2107,7 @@ class GLMWidget:
             if 'glm' in self._dead:
                 parts.append('GLM: API 无响应，图标已暂时摘除（恢复后自动回归）')
             else:
-                parts.append(f'GLM 短期剩余: {self._token_remaining:.0f}%')
-                if self._quota_reset_ts:
-                    left = max(0, self._quota_reset_ts - time.time())
-                    h, rem = divmod(int(left), 3600)
-                    parts[-1] += f'（{h}h{rem // 60:02d}m 后重置）'
-                parts.append(f'GLM 周额度剩余: {self._weekly_remaining:.0f}%')
+                parts.extend(_quota_tooltip_lines('GLM', self._token_remaining, self._quota_reset_ts, self._weekly_remaining))
         for slug, c in self._codex.items():
             name = 'Codex' if not slug else f'Codex·{slug}'
             if self._codex_key(slug) in self._dead:
@@ -2390,32 +2130,24 @@ class GLMWidget:
         if 'deepseek' in self._dead:
             parts.append('DeepSeek 余额: API 无响应，图标已暂时摘除（恢复后自动回归）')
         elif self._deepseek_balance is None:
-            parts.append('DeepSeek 余额: 无数据（未找到 DSH 账户凭据 / 接口失败）')
+            parts.append('DeepSeek 余额: 无数据（未找到账户 token / 接口失败；见 config.json 的 deepseek.account_token）')
         else:
             parts.append(f"DeepSeek 余额: ¥{self._deepseek_balance:.2f}（充值 ¥{self._deepseek_normal or 0.0:.2f} + 赠送 ¥{self._deepseek_bonus or 0.0:.2f}，{_DEEPSEEK_LEVEL_LABELS.get(_deepseek_level(self._deepseek_balance), '--')}）")
         if 'deepseek_api' in self._dead:
             parts.append('DeepSeek API 余额: API 无响应，图标已暂时摘除（恢复后自动回归）')
         elif self._deepseek_api_balance is None:
-            parts.append('DeepSeek API 余额: 无数据（未找到 API Key 凭据 / 接口失败）')
+            parts.append('DeepSeek API 余额: 无数据（未找到 API Key / 接口失败；见 config.json 的 deepseek.api_key）')
         else:
             parts.append(f"DeepSeek API 余额: ¥{self._deepseek_api_balance:.2f}（充值 ¥{self._deepseek_api_topup or 0.0:.2f} + 赠送 ¥{self._deepseek_api_granted or 0.0:.2f}，{_DEEPSEEK_LEVEL_LABELS.get(_deepseek_level(self._deepseek_api_balance), '--')}）")
         if 'opengo' in self._dead:
             parts.append('OpenGo 订阅: API 无响应，图标已暂时摘除（恢复后自动回归）')
-        elif tightest_name is None:
+        elif opengo_value is None and opengo_view['weekly'] is None:
             if self._opengo_note == 'no_key':
-                parts.append('OpenGo 订阅: 无数据（未找到 API Key 凭据 refs.OPENGO_API_KEY）')
+                parts.append('OpenGo 订阅: 无数据（未找到 API Key / 接口失败；见 config.json 的 opengo.api_key）')
             else:
                 parts.append('OpenGo 订阅: 无数据（等待同步）')
         else:
-            bits = ['OpenGo 订阅（三档共用额度）']
-            for name in OPENGO_WINDOWS:
-                item = self._opengo.get(name)
-                label = OPENGO_WINDOW_LABELS[name]
-                if item is None:
-                    bits.append(f'{label} 等待同步')
-                else:
-                    bits.append(f"{label} 剩余 {item['remaining']:.0f}%（{_opengo_reset_text(name, item.get('reset_ts') or 0, self._reset_clock)}）")
-            parts.append(' '.join(bits))
+            parts.extend(_quota_tooltip_lines('OpenGo', opengo_value, opengo_view['reset_ts'], opengo_view['weekly']))
         parts.append(f'番茄钟 {detail}')
         self.root.tooltip_text = ' | '.join(parts)
         if self._panel_visible:
@@ -2624,10 +2356,10 @@ class GLMWidget:
                     item = windows.get(name)
                     if isinstance(item, dict):
                         self._opengo[name] = {'remaining': float(item['remaining']), 'reset_ts': float(item.get('reset_ts') or 0.0)}
-            tightest = self._opengo_tightest()
-            if tightest is not None:
-                self._set_targets(opengo=self._opengo[tightest]['remaining'])
-                self._check_alert('opengo', 'OpenGo 订阅', self._opengo[tightest]['remaining'])
+            rolling = (result.get('windows') or {}).get('rolling') if result.get('windows') else None
+            if isinstance(rolling, dict) and rolling.get('remaining') is not None:
+                self._set_targets(opengo=float(rolling['remaining']))
+                self._check_alert('opengo', 'OpenGo 短期', float(rolling['remaining']))
             self._save_state(throttle=True)
         self._render()
 
@@ -2678,8 +2410,6 @@ class GLMWidget:
                 old = self._activity.get(key)
                 self._activity[key] = new
                 if old == 'busy' and new != 'busy':
-                    if key in ('deepseek', 'deepseek_api', 'opengo'):
-                        continue
                     name = names.get(key)
                     if name is None:
                         slug = key.split(':', 1)[1] if ':' in key else ''
