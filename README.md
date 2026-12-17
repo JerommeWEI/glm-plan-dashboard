@@ -1,6 +1,6 @@
-# GLM Plan Dashboard v1.57
+# GLM Plan Dashboard v1.58
 
-GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额和番茄钟五个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何；v1.55 线宽加倍到 3.6px，DeepSeek 两槽按 DSH 调用态叠冷白呼吸环；v1.56 被调用鲸鱼的 busy 动画同款；v1.57 两条鲸鱼各自独立判 busy，只亮被调用的那一条）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
+GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额、OpenGo 订阅和番茄钟六个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何；v1.55 线宽加倍到 3.6px，DeepSeek 两槽按 DSH 调用态叠冷白呼吸环；v1.56 被调用鲸鱼的 busy 动画同款；v1.57 两条鲸鱼各自独立判 busy，只亮被调用的那一条；v1.58 在 API 鲸鱼之后新增 OpenGo 订阅槽，三档额度取最紧一个显示）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
 
 ## 预览
 
@@ -39,6 +39,12 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 ![v1.57 实机：本会话只走 deepseek-account，平台鲸鱼亮 busy 环，API 鲸鱼保持余额蓝呼吸](docs/v157-live-deepseek-only.png)
 *实机截图（v1.57，重启后）：此时活动态仅 `deepseek=busy`、`deepseek_api=idle`；实测平台槽环带亮度随相位峰 154.6 / 谷 54.6（busy 冷白），API 槽谷 28.3 / 峰 93.8（空闲余额呼吸），确认两槽独立*
 
+![v1.58 OpenGo 订阅槽与三窗口详情卡（渲染示意）](docs/v158-opengo-preview.png)
+*v1.58 渲染示意（示意值 3% / 62% / 81%）：石墨圆底 + OpenCode 方框字标 + 青绿订阅环；环与环下数字取 rolling 5h / weekly / monthly 三窗口里剩余最紧的一个，<20% 转红；详情卡逐行列出三窗口各自的重置时间*
+
+![v1.58 实机：OpenGo 槽（3%，红）与悬停详情卡](docs/v158-live-opengo.png)
+*实机截图（v1.58，重启后，真实读数）：六个槽位均挂载；OpenGo 槽环 3%（最紧 5h 窗口，红），悬停卡显示 `5h 剩余 3%` / `周 剩余 62%` / `月 剩余 81%` 及各自倒计时重置*
+
 ![v1.33 呼吸灯闲忙指示与柔光彗星额度环](docs/v133-breathing-preview.png)
 *历史预览（v1.33 三槽时期）；busy=整环白色呼吸灯（左峰值/右谷值）· 琥珀柔光=等你输入 · 彗星渐隐额度环无端点*
 
@@ -53,17 +59,18 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 - **启动默认落在主显示器**（v1.49，v1.52 收紧）：首启（无 `ui_state.json`）、记忆位置在副屏、或所在屏已拔掉/改布局时，卡片贴主屏右缘悬空 8px、竖直居中；只有仍落在主屏内的记忆位置才恢复（`ui_state.json` 的 `x`/`y`/`side`）。运行期仍可拖到任意屏并贴该屏边缘停靠，重启回到主屏。该启动需求同时写在 `main.py` 文件头与多屏定位段
 - **hover 详情面板**：悬停单个图标 0.3 秒，在其靠屏内一侧展开 168×64 的局部详情卡片；切换图标只更新对应项，离开轨道和卡片 0.3 秒后收起
 
-**状态轨（当前五槽）**
-- 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额、DeepSeek API 余额和番茄阶段剩余（44×312）。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
+**状态轨（当前六槽）**
+- 44px 宽的胶囊内依次显示 GLM 短期额度、默认 Codex 周预算、DeepSeek 账户余额、DeepSeek API 余额、OpenGo 订阅最紧窗口剩余和番茄阶段剩余（44×372）。`DISABLED_SOURCES = ("codex:bili", "mimo")` 同时关闭对应槽位、周期刷新与闲忙通知；保留相关代码和本地账号目录。
 - GLM / Codex 的平台主色不随额度变化，低于 40% 时用橙色小点提示，低于 15% 时用红色小点提示；精确百分比、重置时间、Codex 周绝对值（$已用/$上限）与今日消耗保留在 hover 详情中（GLM 周额度一并显示）。**DeepSeek 槽例外**（v1.51）：不显示百分比，环画满、整圈按余额档位着色，环下写整数元——只有外环随预警变色，蓝盘白鲸鱼图标恒为品牌蓝。
 - **DeepSeek API 余额槽（v1.53）**：第一只鲸鱼槽后的第二只鲸鱼，底盘为蓝紫渐变圆角方块 + 半透明大写 U 水印 + 敲键盘的鲸鱼宠物；价格是 DeepSeek API 余额（人民币）。最外围一圈呼吸灯按同一档位口径变色：>¥50 蓝 / ¥5<余额≤¥50 亮黄 / ≤¥5 亮红，周期 2.4s。
 - **四个 LLM 槽外圈几何统一（v1.54，线宽 v1.55 ×2）**：GLM / Codex / DeepSeek 平台余额 / DeepSeek API 余额的外圈统一为半径 15px、线宽 1.8px（原 3.0px；v1.55 按用户「加粗一倍」改为 3.6px）；GLM / Codex 的 busy 冷白呼吸环改为直接复用第 4 槽的 `_draw_breath_ring`（2.4s、同相位、alpha 55→255、柔光 0.6→2.8×，原 2.2px / alpha 40→140）；第 4 槽鲸鱼底盘 22→18px、U 水印与宠物等比缩小，圈内留白 2.2→4.2px（线宽翻倍后 2.4px）。DeepSeek 两个鲸鱼槽在 v1.54 尚无闲忙信号，v1.55 已接 DSH 会话调用态 busy 呼吸；番茄钟（非 LLM）保持半径 15px / 线宽 3.0px。
 - **DeepSeek 两槽按调用呼吸（v1.55）**：`_dsh_session_paths()` 只读 `$DSH_HOME/sessions/**/session.v4.jsonl.zstd`，`_dsh_session_turn_state()` 解压后看最后一个 `turn/start` 是否已有 `turn/end`；未结束即按本轮 `request/header.config.provider` / `assistant/message.source.provider` 判：`deepseek-account` → 平台鲸鱼槽，`deepseek-official` 或 llm-pi-ai 的 `deepseek` 路由 → API 鲸鱼槽；busy 时叠冷白 `_draw_breath_ring`（2.4s、同相位 `now`）。不新增网络请求、不读 Key 明文；只覆盖 DSH 发起的调用（含子代理），其它客户端直接用同一把 Key 测不到。busy 结束不弹会话结束 toast。
 - **DeepSeek 两鲸鱼独立调用态（v1.57，修正 v1.56 的联动）**：撤掉 `ds_call_busy` 联动，两槽各自按 `activity.get(key)` 判 busy——只有实际在跑的那个 provider 对应的鲸鱼槽亮冷白 busy 环，另一条保持空闲样式。被调用时两槽仍同款：余额档位色 `_draw_breath_ring` 打底，再叠同一个冷白 `_draw_activity_overlay(busy)`（2.4s、同相位 `now`），环带逐像素一致。空闲时平台鲸鱼静态档位环，API 鲸鱼按 v1.53 的余额档位呼吸（余额指示，不是调用态）。`scan_activity_states()` 的判定口径不变（按 provider 分槽），GLM / Codex 的 busy 动画自 v1.54 起同源一致。
+- **OpenGo 订阅槽（v1.58）**：紧跟在 DeepSeek API 鲸鱼槽之后、番茄钟之前。图标 = 石墨圆底 + OpenCode 方框字标（白色方框 + 上镂空 / 下灰内芯）+ 青绿订阅环 `#2BC7B4`，与蓝鲸鱼的 U 底鲸鱼、GLM 黑白 Z、Codex 洋红终端符清楚区分。环的填充与环下百分比取 **rolling(5h) / weekly / monthly 三窗口里剩余最紧的一个**（`min(remaining)`），不是单一订阅窗口；剩余 `<20%` 环与数字转红（与 GLM / Codex 的红色小点阈值一致），环上仍按既有 `_draw_quota_badge` 画橙/红小点。悬停详情卡 168×64 三行列出每档剩余与各自重置时间（倒计时 / 时钟制可切换），标题右侧写最紧的是哪一档；读数来自 `ui_state.json` 的 `readings.opengo`。`activity.opengo` 由 DSH provider `opengo` 驱动 busy 冷白呼吸环（2.4s 同相位，与其它 LLM 槽同源）；busy 结束不弹 toast。
 - GLM 图标（v1.51）改为黑白 Z 标：深色圆角方块 + 白色 Z 字标，取自 z.ai 官方 logo 的三块白色形状（顶横杠 / 斜主干 / 右下钩），在 12px 图标尺寸下与洋红终端符、蓝底鲸鱼、沙漏形成明确区分。
 - Codex 中转不可用时显示灰色虚线占位环，真实额度耗尽仍是红色警示点；番茄非工作时段使用灰色沙漏环，不把它误报为额度耗尽。
 - 主轨只在状态变化时重绘：番茄钟每秒一帧、额度刷新后的缓动才 30fps，保留原有离屏 Pillow + Win32 分层窗口路径，无额外运行时依赖。
-- GLM 走平台用量接口、默认 Codex 走中转站 `/v1/usage`、DeepSeek 账户余额走平台账户接口、DeepSeek API 余额走 `api.deepseek.com/user/balance`（v1.53）；各源独立线程拉取与落地，任一源超时不拖慢其余源的 UI 更新。活跃时每 5 分钟刷新，空闲时每 10 分钟刷新。
+- GLM 走平台用量接口、默认 Codex 走中转站 `/v1/usage`、DeepSeek 账户余额走平台账户接口、DeepSeek API 余额走 `api.deepseek.com/user/balance`（v1.53）、OpenGo 订阅走 `opencode.ai/zen/go/v1/usage`（v1.58）；各源独立线程拉取与落地，任一源超时不拖慢其余源的 UI 更新。活跃时每 5 分钟刷新，空闲时每 10 分钟刷新。
 
 **Codex 用量源（v1.28）**
 - 数据来自 Codex CLI 所配中转站（`~/.codex/config.toml` 顶层 `model_provider` 指向供应商的 `base_url`，白名单 `uapi.ccwu.cc`；key 为 `~/.codex/auth.json` 的 `OPENAI_API_KEY`，Bearer 鉴权），请求 `GET {base}/v1/usage`
@@ -83,6 +90,13 @@ GLM + Codex + DeepSeek 悬浮小组件 + 番茄工作闹钟，深色状态轨贴
 - 图标 = U 底圆角渐变方块 + 敲键盘的鲸鱼宠物（`assets/deepseek-api-whale.svg/.png`）；**价格为人民币的 API 余额**。最外围加一圈呼吸灯（周期 2.4s，与活动呼吸同频），颜色按同一档位口径：`> ¥50` 正常蓝环 / `¥5 < 余额 ≤ ¥50` 亮黄环 / `≤ ¥5` 亮红环；环下显示整数元，精确金额放 hover 卡（总额 + 充值/赠送拆分 + 档位词）。
 - 环色判定、档位词与轨道显示共用四舍五入的整数元；跌破黄/红阈值各弹一次 Windows 通知，充回自动复位。它和第一只鲸鱼槽（v1.51 DeepSeek 账户余额，凭据取 DSH 登录态）是**两个独立余额源**，各走各的凭据与刷新；点击 API 槽单独刷新，读数存 `ui_state.json` 的 `readings.deepseek_api`。
 
+
+**OpenGo 订阅源（v1.58）**
+- **计费逻辑（2026-12 官方文档与实测）**：OpenCode Zen Go 是**共享配额的三层滚动限流**，不是三个独立余额——`rolling` 5 小时窗口（从当轮第一次用量开始计时、5 小时后重置；可用额度 = 月额度的 20%）、`weekly` 周窗口（月额度的 50%，每周一 00:00 UTC 重置）、`monthly` 月额度（100%，按订阅周期重置，以接口返回的 `resetsAt` 为准）。三档共用同一份额度：哪一档先到限，哪一档就先卡住；月额度最大，通常 5h 窗口最紧。
+- **数据来源**：`GET https://opencode.ai/zen/go/v1/usage`，`Authorization: Bearer <OPENGO_API_KEY>`，只读 `$DSH_HOME/.credentials.yaml` 顶层 `refs.OPENGO_API_KEY`（每次抓取现读，不复制、不落盘、不打印、不进异常日志；缺失时槽位保持挂载显示 `--`，详情卡写「未配置 Key」）。响应形如 `{"usage":{"rolling":{"status":"ok","percent":69,"resetsAt":"2026-12-17T06:42:10.000Z"},"weekly":{...},"monthly":{...}}}`：**`percent` 是「已用」百分比（0–100 整数）**，`remaining = 100 − percent`；`resetsAt` 是各窗口自己的 ISO-8601 UTC 重置时刻；`status: "rate-limited"` 表示该窗口已到限。解析时逐窗口校验 `percent` 必须是 0–100 有限数字、`resetsAt` 必须带时区；坏值跳过该窗口，三个都坏才算一次失败（与其它源同走 `DEAD_AFTER=12` 摘牌与点击单刷）。
+- **显示口径**：主轨环填充、环下数字、tooltip 首项都取 `min(rolling, weekly, monthly)` 的**剩余**百分比；详情卡标题右侧标「最紧 5h / 周 / 月」，三行依次是 `5h 剩余 3% · 1h02m 后重置`、`周 剩余 62% · 3天21h 后重置`、`月 剩余 81% · 30天22h 后重置`（时钟制时 `HH:MM 重置` / `MM-DD HH:MM 重置`）。读数分别落 `readings.opengo.{rolling,weekly,monthly}.{remaining,reset_ts}`，重启后 `reset_ts` 已过期的窗口不恢复为有效读数。
+- **凭据与计费备注**：`OPENGO_API_KEY` 与 DeepSeek 的 key 是两把独立凭据，查询只消耗该接口本身、不影响配额；`percent` 是整数（可能四舍五入），与网页控制台可能存在 ±1 的显示差。免费模型（如 `big-pickle`、`deepseek-v4-flash-free`）不计入此配额；到限后可切免费模型或改用 workspace 余额（`useBalance`）继续、余额消耗另计。
+- **验证**：实机 `fetch_opengo_usage()` 0.80s 返回三窗口（剩余 3.0 / 62.0 / 81.0，重置 2026-12-17 14:42:10 / 2026-12-21 08:00:00 / 2027-01-17 09:37:18，本地时间），与官方文档窗口定义一致；离线自测含解析坏值跳过、无 key 守卫、鉴权头、坏响应、活动态映射、6 槽渲染（44×372）、颜色阈值、详情卡倒计时/时钟/未配置/部分缺失，全部通过。渲染示意 `docs/v158-opengo-preview.png`；图标候选稿 `docs/opengo-icon-preview.png`。
 
 **MiMo 槽（已停用，以下为历史实现）**
 - 停用前只显示会话状态：环画暗色轨道，hover 详情卡报告忙 / 等待 / 空闲；不显示用量。
@@ -147,6 +161,15 @@ C:\Windows\explorer.exe "E:\GIT_Space\glm-plan-dashboard\launch-dashboard.vbs"
 在沙盒里直接 `wscript launch-dashboard.vbs`、`pythonw main.py` 或 `schtasks` 均不可行（前两者被 Job 连坐回收，后者被沙盒拦截）。从 Git Bash 直接调 explorer 传中文路径可能因参数编码丢失而不触发，改用 `powershell Start-Process explorer.exe -ArgumentList "<vbs 路径>"`。进程在跑但看不到悬浮窗时，先检查它是否缩成了屏缘 6px 细条（鼠标触及该侧屏缘即滑出），位置记忆在 `ui_state.json`。
 
 ## 更新日志
+
+### v1.58
+- **新增 OpenGo 订阅槽（第 5 个 LLM 槽）**：插在 DeepSeek API 鲸鱼槽之后、番茄钟之前；状态轨 44×312 → 44×372（槽距 60，顺序 GLM / Codex / DeepSeek / DeepSeek API / OpenGo / 番茄）。`_SLOT_KEYS` 加 `"opengo"`，`DSH_PROVIDER_TO_SLOT` 加 `opengo → opengo`，`_scan_deepseek_activity` 初始状态补 `opengo: idle`，`_apply_activity` 不为其 busy→idle 弹 toast。
+- **图标（用户选定 A1）**：石墨圆底（46,46,52）+ OpenCode 方框字标（白色方框 + 上镂空露底 / 下灰内芯 110,110,118）+ 青绿订阅环 `OPENGO_AQUA=(43,199,180)`；`_draw_opengo_mark(d,cx,cy,size)` 按 size 等比绘制，圆盘半径 `size*0.75`、方框高 `size*1.16`。
+- **三档共享额度口径**：`fetch_opengo_usage()` 读 `https://opencode.ai/zen/go/v1/usage`，Bearer 取 `$DSH_HOME/.credentials.yaml` 的 `refs.OPENGO_API_KEY`（`_dsh_credential_ref()` 抽取出来与 DeepSeek API 余额共用）。响应 `usage.{rolling,weekly,monthly}` 的 `percent` 是已用百分比（0–100），`remaining = 100 − percent`，`resetsAt` 为各自的 ISO-8601 UTC 重置时刻。环填充 / 环下数字 / tooltip 取三档中 **剩余最紧** 的一个；`<20%` 环与数字转红（与 GLM / Codex 阈值一致），环上继续按 `_draw_quota_badge` 画橙/红点。
+- **详情卡**：悬停 OpenGo 槽仍是 168×64，标题 `OpenGo 订阅` + 右上 `最紧 5h/周/月`（未配置时 `未配置 Key`），三行 `5h 剩余 3% · 1h02m 后重置` / `周 剩余 62% · 3天21h 后重置` / `月 剩余 81% · 30天22h 后重置`，最紧那行着色（<20% 红，否则青绿），时钟制切换为 `HH:MM 重置` / `MM-DD HH:MM 重置`。
+- **数据与失败口径**：解析逐窗口校验 `percent`（有限数、0–100）与 `resetsAt`（带时区 ISO-8601），坏窗口跳过、三个全坏才算失败；无 key 时走「未配置」不计故障（槽位保持挂载，`--` + 等待同步），接口/网络失败计入 `DEAD_AFTER=12` 摘牌。`readings.opengo` 存 `{window: {remaining, reset_ts}}`，重启后已过期的 `reset_ts` 不当作有效读数。`_check_alert("opengo", "OpenGo 订阅", 最紧剩余)` 接入既有 40/15 阈值通知。
+- **验证**：`docs/opengo-v158-selftest.py` 离线自测全过（解析 3/62/81 与坏值跳过、无 key 守卫、鉴权头、坏响应、活动态映射、6 槽渲染 44×372 与颜色阈值、详情卡倒计时/时钟/未配置/部分缺失、重置文案）；实机 `fetch_opengo_usage()` 0.80s 返回 rolling 剩 3.0（+3.95h）、weekly 剩 62.0（+93.25h）、monthly 剩 81.0（+742.87h）。示意板 `docs/v158-opengo-preview.png`；实机悬停截图 `docs/v158-live-opengo.png`。
+- **顺带修复读数补写**：`_save_state(throttle=True)` 在 60 秒窗口内原本只置 `_state_dirty=True` 却没人补写（导致启动后各源读数落盘不全）；`_pomo_tick_once` 每秒 tick 在窗口过后补写一次。实测重启 68s 后 `ui_state.json` 的 `readings.opengo` 三窗口读数均为实值（此前为 `null`）。
 
 ### v1.57
 - **两槽恢复独立（修正 v1.56 的联动误读）**：删除 `ds_call_busy`；两槽的 `_draw_activity_overlay` 恢复 `activity.get(key)`，各看自己的 provider。只有实际在跑的那一路亮冷白 busy 环，另一条保持空闲样式。`scan_activity_states()` 的判定口径不变。

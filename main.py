@@ -13,6 +13,10 @@ v1.56：被调用的那条鲸鱼底环改成余额档位色呼吸环，使平台
 的 busy 动画同款（余额档位呼吸环打底 + 冷白 busy 环，同相位 now）。
 v1.57：两条鲸鱼恢复独立，各按自己 provider 的 activity busy 亮环，不再联动；
 GLM 与 Codex 的 busy 动画同源一致。
+v1.58：DeepSeek API 余额槽之后新增 OpenGo 订阅槽（opencode.ai Zen Go）：石墨
+圆底 + OpenCode 方框字标 + 青绿订阅环，环填充与环下数字取 rolling(5h) / weekly /
+monthly 三窗口里剩余最紧的一个；<20% 环与数字转红。详情卡三行列出各窗口
+剩余与各自重置时间。凭据读 DSH 凭据库 refs.OPENGO_API_KEY，不复制不落盘。
 拖到任意屏松手就近贴边（左/右缘皆可，跨屏生效），悬停从停靠侧对缘展开
 详情面板，空闲时自动缩成停靠侧 6px 水位式番茄进度条（满格齐顶、随剩余
 时间自上而下回落）。
@@ -624,11 +628,12 @@ DEEPSEEK_API_MAX_BYTES = 65536
 DEEPSEEK_API_KEY_REF = "DEEPSEEK_API_KEY"
 
 
-def _deepseek_api_key():
-    """从 DSH 凭据库的 refs 段读取 DEEPSEEK_API_KEY；失败返回空串。
+def _dsh_credential_ref(ref_name):
+    """从 DSH 凭据库的顶层 refs 段读取指定名称的值；失败返回空串。
 
     沿用 _deepseek_token 的做法：不引入 PyYAML，只按 YAML 缩进找顶层
-    `refs:` 段下更深缩进的 `DEEPSEEK_API_KEY:` 行。"""
+    `refs:` 段下更深缩进的 `<ref_name>:` 行。v1.58 起 DeepSeek API Key 与
+    OpenGo API Key 共用这个读取器。"""
     path = _deepseek_credentials_path()
     if path is None:
         return ""
@@ -648,11 +653,16 @@ def _deepseek_api_key():
             continue
         if indent <= refs_indent:
             break
-        if stripped.startswith(DEEPSEEK_API_KEY_REF + ":"):
+        if stripped.startswith(ref_name + ":"):
             value = stripped.split(":", 1)[1].strip().strip("'\"")
             if value and not value.startswith("<"):
                 return value
     return ""
+
+
+def _deepseek_api_key():
+    """从 DSH 凭据库的 refs 段读取 DEEPSEEK_API_KEY；失败返回空串。"""
+    return _dsh_credential_ref(DEEPSEEK_API_KEY_REF)
 
 
 def _deepseek_api_amount(raw):
@@ -716,6 +726,96 @@ def fetch_deepseek_api_balance():
     topup = _deepseek_api_amount(cny.get("topped_up_balance")) or 0.0
     granted = _deepseek_api_amount(cny.get("granted_balance")) or 0.0
     return {"balance": max(0.0, total), "topup": topup, "granted": granted}
+
+
+# ── OpenGo 订阅用量（opencode.ai Zen Go 共用额度）────────────────────────
+# 三个窗口全部由服务端给出：rolling(5h 滚动) / weekly(每周) / monthly(每月)；
+# percent 是"已用"的整数百分比（0-100），resetsAt 是各自下一次重置时刻
+# （ISO 8601 UTC 带毫秒）。三档共用一份订阅额度，环取三窗口中"剩余最紧"
+# 的一个。字段口径与实测记录见 README 的 OpenGo 一节。
+OPENGO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage"
+OPENGO_API_KEY_REF = "OPENGO_API_KEY"
+OPENGO_USAGE_MAX_BYTES = 32768
+OPENGO_WINDOWS = ("rolling", "weekly", "monthly")
+OPENGO_WINDOW_LABELS = {"rolling": "5h", "weekly": "周", "monthly": "月"}
+
+
+def _opengo_api_key():
+    """从 DSH 凭据库的 refs 段读取 OPENGO_API_KEY；失败返回空串。"""
+    return _dsh_credential_ref(OPENGO_API_KEY_REF)
+
+
+def _parse_opengo_usage(body):
+    """把 /zen/go/v1/usage 响应解析成 {window: {"remaining", "reset_ts"}}。
+
+    percent 是已用百分比，remaining = 100 - percent；非法/越界的窗口读数
+    被跳过。一个可用窗口都没有时返回 None（按接口失败处理，不伪造 0%）。"""
+    if not isinstance(body, dict):
+        return None
+    usage = body.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    windows = {}
+    for name in OPENGO_WINDOWS:
+        item = usage.get(name)
+        if not isinstance(item, dict):
+            continue
+        pct = item.get("percent")
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            continue
+        pct = float(pct)
+        if not math.isfinite(pct) or pct < 0 or pct > 100:
+            continue
+        reset_ts = 0.0
+        raw = item.get("resetsAt")
+        if isinstance(raw, str):
+            try:
+                dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+                if dt.tzinfo is not None:
+                    reset_ts = dt.timestamp()
+            except ValueError:
+                pass
+        windows[name] = {"remaining": max(0.0, 100.0 - pct),
+                         "reset_ts": reset_ts}
+    if not windows:
+        return None
+    return {"windows": windows}
+
+
+def fetch_opengo_usage():
+    """读取 OpenGo 订阅三窗口用量。
+
+    返回：
+    - `{"windows": {...}}`：接口成功（可能只覆盖到部分窗口）；
+    - `{"windows": None}`：**未接入**（找不到 API Key 凭据）——配置状态而非
+      故障，槽位保持挂载并显示 `--`；
+    - `None`：接口/网络失败（计入无响应，连续 DEAD_AFTER 轮摘牌）。"""
+    key = _opengo_api_key()
+    if not key:
+        print("OpenGo 订阅: 未找到 API Key 凭据"
+              "（DSH_HOME/.credentials.yaml refs.OPENGO_API_KEY）")
+        return {"windows": None}
+    req = Request(OPENGO_USAGE_URL, headers={
+        "Authorization": f"Bearer {key}",
+        "accept": "application/json",
+        "user-agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 Chrome/143 Safari/537.36"),
+    })
+    try:
+        with _OPENER.open(req, timeout=15) as resp:
+            raw = resp.read(OPENGO_USAGE_MAX_BYTES + 1)
+        if len(raw) > OPENGO_USAGE_MAX_BYTES:
+            print("OpenGo 订阅接口响应过大，已忽略")
+            return None
+        body = json.loads(raw.decode("utf-8"))
+    except (URLError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # 不打印 key/请求头，异常文本只含 URL 与网络原因
+        print(f"OpenGo 订阅接口错误: {exc}")
+        return None
+    parsed = _parse_opengo_usage(body)
+    if parsed is None:
+        print("OpenGo 订阅接口返回格式异常或无可用窗口读数")
+    return parsed
 
 
 # ── Codex 用量（第三方中转的 GPT 订阅）────────────────────────────────
@@ -1645,6 +1745,8 @@ DSH_PROVIDER_TO_SLOT = {
     "deepseek-account": "deepseek",
     "deepseek-official": "deepseek_api",
     "deepseek": "deepseek_api",
+    # OpenGo 走 DSH 的 provider id "opengo"（profile 里 displayName=OpenGo）
+    "opengo": "opengo",
 }
 _dsh_activity_cache = {}   # path -> (mtime_ns, size, provider, turn_open)
 
@@ -1721,7 +1823,7 @@ def _scan_deepseek_activity(now=None):
 
     太久没写入的未结束 turn 视为僵尸（避免崩溃残留永久呼吸）；除此之外
     不做 90 秒的尾随：turn 一结束就停，呼吸只代表「现在还在跑」。"""
-    states = {"deepseek": "idle", "deepseek_api": "idle"}
+    states = {"deepseek": "idle", "deepseek_api": "idle", "opengo": "idle"}
     now = time.time() if now is None else now
     for path in _dsh_session_paths():
         try:
@@ -1924,7 +2026,7 @@ DISABLED_SOURCES = ("codex:bili", "mimo")
 _SLOT_KEYS = (["glm"]
               + ["codex" if not slug else f"codex:{slug}"
                  for slug, _ in CODEX_PROFILES]
-              + ["deepseek", "deepseek_api", "mimo", "pomo"])
+              + ["deepseek", "deepseek_api", "opengo", "mimo", "pomo"])
 SLOT_LAYOUT = tuple(k for k in _SLOT_KEYS if k not in DISABLED_SOURCES)
 
 
@@ -1985,6 +2087,11 @@ WHALE_API_RING_RADIUS = 15.0         # v1.54: 与其它 LLM 槽统一外径（1�
 WHALE_API_RING_STROKE = 3.6          # v1.55: LLM 槽统一线宽 1.8→3.6（用户：加粗一倍）；番茄钟仍 3
 WHALE_API_ASSET = Path(__file__).resolve().parent / "assets" / "deepseek-api-whale.png"
 GLM_TILE = (45, 45, 45, 255)         # GLM 黑白 Z 标的深色圆角方块（#2D2D2D）
+# v1.58 OpenGo 订阅槽（用户定稿 A1）：石墨圆底 + OpenCode 方框字标 + 青绿订阅环
+OPENGO_AQUA = (43, 199, 180, 255)    # #2BC7B4：订阅环 / 详情数值 / 最紧窗口高亮
+OPENGO_DISC = (46, 46, 52, 255)      # 石墨底盘（#2E2E34），字标镂空处露出它
+OPENCODE_INK = (238, 238, 238, 255)  # 字标亮面（与 HTML 品牌标 #eeeeee 一致）
+OPENCODE_INNER = (110, 110, 118, 255)  # 字标下半内腔（#6E6E76）
 
 NUM_FONT = ("seguisb.ttf",)   # Segoe UI Semibold（详情面板数值）
 BOLD_FONT = ("segoeuib.ttf",)  # Segoe UI Bold（TOKEN 标签）
@@ -2293,6 +2400,23 @@ def _draw_codex_mark(d, cx, cy, size):
            fill=(255, 255, 255, 255), width=width)
 
 
+def _draw_opengo_mark(d, cx, cy, size):
+    """OpenGo 的 A1 字标（2026-12-17 用户定稿）：石墨圆底上的 OpenCode 方框。
+
+    造型照 opencode.ai 的方框字标：240×300 直角框，上方 60% 镂空露出石墨
+    底盘、下方 40% 填暗灰内腔。size 与其它槽的 glyph_size 同口径（12px@1×）：
+    底盘半径 0.75×size，字标高 1.16×size（docs/opengo-icon-preview.py 里验证过）。"""
+    _draw_icon_disc(d, cx, cy, size * 0.75, OPENGO_DISC)
+    k = size * 1.16 / 300.0
+    hw, hh = 120 * k, 150 * k
+    d.rectangle([cx - hw, cy - hh, cx + hw, cy + hh], fill=OPENCODE_INK)
+    inner_hw = 60 * k
+    d.rectangle([cx - inner_hw, cy - 90 * k, cx + inner_hw, cy + 30 * k],
+                fill=OPENGO_DISC)
+    d.rectangle([cx - inner_hw, cy + 30 * k, cx + inner_hw, cy + 90 * k],
+                fill=OPENCODE_INNER)
+
+
 def _draw_mimo_mark(d, cx, cy, size):
     """MiMo 的橙色圆盘剪影：白色对话气泡 + 右上四角火花。
 
@@ -2457,9 +2581,10 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
         d.text((cx - (bbox[2] - bbox[0]) / 2 - bbox[0], y * s - bbox[1]),
                text, font=pct_font, fill=color)
 
-    def draw_percentage(y, value):
+    def draw_percentage(y, value, color=None):
         text = "--" if value is None else f"{max(0, min(100, value)):.0f}%"
-        draw_text(y, text, TEXT_DIM if value is None else TEXT_SUB)
+        fill = TEXT_DIM if value is None else (color or TEXT_SUB)
+        draw_text(y, text, fill)
 
     def draw_no_data_dash(cy):
         d.line([(cx - glyph_size * 0.28, cy), (cx + glyph_size * 0.28, cy)],
@@ -2503,6 +2628,19 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
             draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
                       TEXT_DIM if balance is None else TEXT_SUB)
             _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
+            continue
+        if key == "opengo":
+            # v1.58：OpenGo 订阅（3 窗口共用额度）——环与数字取三窗口里剩余
+            # 最紧的一个；<20% 环与数字转红，告警小点沿用 _draw_quota_badge。
+            remaining = values.get("opengo")
+            hot = remaining is not None and remaining < 20
+            _draw_ring(d, img, cx, cy, radius, llm_stroke,
+                       0 if remaining is None else remaining / 100,
+                       RED if hot else OPENGO_AQUA, no_data=remaining is None)
+            _draw_opengo_mark(d, cx, cy, glyph_size)
+            _draw_quota_badge(d, cx, cy, radius, remaining)
+            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
+            draw_percentage(specs[i][1] + 19, remaining, RED if hot else None)
             continue
         if key == "mimo":
             # v1.45：MiMo 槽只做**会话活跃指示**，不显示任何用量——橙盘 + 图标
@@ -2569,6 +2707,60 @@ def _create_strip_image(progress=0.0, side="right", height=WIDGET_H):
     return img.resize((WIDGET_W, height), Image.LANCZOS)
 
 
+def _opengo_reset_text(window, ts, clock_mode):
+    """OpenGo 单个窗口的重置文案（详情卡/悬停共用）。
+
+    时钟模式：滚动窗口只给当天 HH:MM，周/月给 MM-DD HH:MM + " 重置"；
+    倒计时模式：滚动窗口 hmm 分，周/月带天。ts 缺失返回"等待同步"。"""
+    if not ts:
+        return "等待同步"
+    if clock_mode:
+        fmt = "%H:%M" if window == "rolling" else "%m-%d %H:%M"
+        return datetime.fromtimestamp(ts).strftime(fmt) + " 重置"
+    left = max(0, int(ts - time.time()))
+    days, rest = divmod(left, 86400)
+    if window == "rolling" or days == 0:
+        hours, minutes = divmod(rest // 60, 60)
+        return f"{hours}h{minutes:02d}m 后重置"
+    return f"{days}天{rest // 3600}h 后重置"
+
+
+def _draw_opengo_detail_card(d, info, clock_mode, s):
+    """OpenGo 详情卡（168×64，v1.58）：标题 + 右上最紧窗口标签 + 三行窗口读数。"""
+    windows = info.get("opengo_windows") or {}
+    tightest = info.get("opengo_tightest")
+    accent = OPENGO_AQUA
+    if tightest is not None:
+        rem = (windows.get(tightest) or {}).get("remaining")
+        if rem is not None and rem < 20:
+            accent = RED
+    title_font = _load_font(ZH_FONT, 9 * s, ZH_WEIGHT)
+    tag_font = _load_font(ZH_FONT, 8 * s, ZH_WEIGHT)
+    row_font = _load_font(ZH_FONT, 9 * s, ZH_WEIGHT)
+    d.text((12 * s, 6 * s), "OpenGo 订阅", font=title_font, fill=TEXT_SUB)
+    tag_right = (PANEL_W - 18) if info.get("pinned") else (PANEL_W - 12)
+    if tightest is not None:
+        tag = "最紧 " + OPENGO_WINDOW_LABELS.get(tightest, tightest)
+    else:
+        tag = {"no_key": "未配置 Key", "unauthorized": "Key 未授权",
+               "no_subscription": "无订阅"}.get(info.get("opengo_note") or "", "")
+    if tag:
+        d.text((tag_right * s, 7 * s), tag, font=tag_font, fill=accent, anchor="ra")
+    for i, name in enumerate(OPENGO_WINDOWS):
+        y = 21 + 14 * i
+        item = windows.get(name)
+        remaining = item.get("remaining") if isinstance(item, dict) else None
+        label = OPENGO_WINDOW_LABELS[name]
+        if remaining is None:
+            text = f"{label} 剩余 -- · 等待同步"
+        else:
+            text = (f"{label} 剩余 {remaining:.0f}% · "
+                    f"{_opengo_reset_text(name, item.get('reset_ts') or 0, clock_mode)}")
+        d.text((12 * s, y * s), text, font=row_font,
+               fill=accent if name == tightest else TEXT_SUB)
+    return accent
+
+
 def create_detail_image(info, target, glass=False):
     """为一个状态项生成紧凑详情卡片。"""
     s = SS
@@ -2591,6 +2783,16 @@ def create_detail_image(info, target, glass=False):
         left = max(0, int(ts - time.time()))
         hours, remainder = divmod(left, 3600)
         return f"重置 {hours}h{remainder // 60:02d}m"
+
+    if target == "opengo":
+        # v1.58：OpenGo 订阅卡——三窗口（5h / 周 / 月）逐行给剩余百分比与各自
+        # 重置时间，最紧的一行用主色高亮（<20% 转红），右上角标注是哪一档最紧。
+        accent = _draw_opengo_detail_card(d, info, clock_mode, s)
+        if info.get("pinned"):
+            r = 2.5 * s
+            d.ellipse([cw - 12 * s - r, 9 * s - r, cw - 12 * s + r, 9 * s + r],
+                      fill=accent)
+        return img.resize((PANEL_W, PANEL_H), Image.LANCZOS)
 
     line_two_color = TEXT_DIM       # DeepSeek 卡第二行按档位着色，其余卡保持暗灰
     if target == "glm":
@@ -3038,6 +3240,26 @@ class GLMWidget:
         self._deepseek_api_topup = api_saved.get("topup")
         self._deepseek_api_granted = api_saved.get("granted")
         self._deepseek_api_alert = None
+        # OpenGo 订阅三窗口（v1.58，opencode.ai Zen Go，共用额度）：每个窗口
+        # 存 {"remaining": 剩余%, "reset_ts": 重置 epoch}；已过期的窗口不恢复，
+        # 回到等待同步，等本轮刷新填回。缓存里只有百分比，没有已用/总额度。
+        opengo_saved = saved.get("opengo") or {}
+        self._opengo = {}
+        for _name in OPENGO_WINDOWS:
+            _item = opengo_saved.get(_name)
+            if not isinstance(_item, dict):
+                _item = {}
+            _remaining = _item.get("remaining")
+            _reset_ts = _item.get("reset_ts") or 0
+            if (_remaining is None
+                    or (_reset_ts and _reset_ts <= now)):
+                self._opengo[_name] = None
+            else:
+                self._opengo[_name] = {
+                    "remaining": float(_remaining),
+                    "reset_ts": float(_reset_ts) if _reset_ts else 0.0,
+                }
+        self._opengo_note = None   # None / "no_key"（未配置凭据，卡上提示）
         self._pomo = _pomo_state()
         self._dim = 0.0           # 番茄钟闪烁调光系数 0~1（正弦淡出）
         self._blinking = False
@@ -3203,6 +3425,7 @@ class GLMWidget:
                     "topup": self._deepseek_api_topup,
                     "granted": self._deepseek_api_granted,
                 },
+                "opengo": self._opengo,
             },
         }
         try:
@@ -3243,6 +3466,19 @@ class GLMWidget:
     def _visible_keys(self):
         """当前状态轨实际渲染的槽位：被判无响应的源整体摘除，番茄钟恒在。"""
         return [k for k in SLOT_KEYS if k == "pomo" or k not in self._dead]
+
+    def _opengo_tightest(self):
+        """OpenGo 三窗口中剩余最紧的窗口名（min remaining）；无数据返回 None。
+        环与环下数字都由它驱动：三档共用额度，先把最紧的那档用光。"""
+        best_name, best_value = None, None
+        for name in OPENGO_WINDOWS:
+            item = self._opengo.get(name)
+            value = item.get("remaining") if isinstance(item, dict) else None
+            if value is None:
+                continue
+            if best_value is None or value < best_value:
+                best_name, best_value = name, value
+        return best_name
 
     def _layout(self):
         """(可见 key 列表, (key, 中心 y) 规格)——hover 命中 / 面板锚点 /
@@ -3629,6 +3865,10 @@ class GLMWidget:
             # v1.53：DeepSeek API Key 余额卡（人民币；独立于平台账户余额）
             "deepseek_api_balance": self._deepseek_api_balance,
             "deepseek_api_granted": self._deepseek_api_granted,
+            # v1.58：OpenGo 订阅三窗口（详情卡逐行给出各窗口剩余与重置时间）
+            "opengo_windows": self._opengo,
+            "opengo_tightest": self._opengo_tightest(),
+            "opengo_note": self._opengo_note,
             # v1.45：MiMo 不显示用量，详情卡只报会话状态（与呼吸灯同一语义）
             "mimo_activity": self._activity.get("mimo"),
             "pomo_label": p["label"],
@@ -3651,10 +3891,14 @@ class GLMWidget:
 
     def _render(self):
         disp = self._disp
+        tightest_name = self._opengo_tightest()
+        opengo_value = (self._opengo[tightest_name]["remaining"]
+                        if tightest_name is not None else None)
         values = {
             "glm": disp.get("glm", self._token_remaining),
             "deepseek": self._deepseek_balance,
             "deepseek_api": self._deepseek_api_balance,
+            "opengo": disp.get("opengo", opengo_value),
         }
         for slug, c in self._codex.items():
             key = "codex" if not slug else f"codex:{slug}"
@@ -3727,6 +3971,25 @@ class GLMWidget:
                 f"（充值 ¥{(self._deepseek_api_topup or 0.0):.2f}"
                 f" + 赠送 ¥{(self._deepseek_api_granted or 0.0):.2f}，"
                 f"{_DEEPSEEK_LEVEL_LABELS.get(_deepseek_level(self._deepseek_api_balance), '--')}）")
+        if "opengo" in self._dead:
+            parts.append("OpenGo 订阅: API 无响应，图标已暂时摘除（恢复后自动回归）")
+        elif tightest_name is None:
+            if self._opengo_note == "no_key":
+                parts.append("OpenGo 订阅: 无数据（未找到 API Key 凭据 refs.OPENGO_API_KEY）")
+            else:
+                parts.append("OpenGo 订阅: 无数据（等待同步）")
+        else:
+            bits = ["OpenGo 订阅（三档共用额度）"]
+            for name in OPENGO_WINDOWS:
+                item = self._opengo.get(name)
+                label = OPENGO_WINDOW_LABELS[name]
+                if item is None:
+                    bits.append(f"{label} 等待同步")
+                else:
+                    bits.append(
+                        f"{label} 剩余 {item['remaining']:.0f}%（"
+                        f"{_opengo_reset_text(name, item.get('reset_ts') or 0, self._reset_clock)}）")
+            parts.append(" ".join(bits))
         # v1.45：MiMo 不显示用量，tooltip 只报会话状态
         _mimo_states = {"busy": "忙", "blocked": "等待输入", "idle": "空闲"}
         parts.append("MiMo: 会话"
@@ -3780,6 +4043,10 @@ class GLMWidget:
         if old["stage"] != self._pomo["stage"]:
             self._on_stage_edge(old, self._pomo)
             self._start_blink()
+        # v1.58：_save_state(throttle=True) 在 60 秒窗口内只标记 _state_dirty 不落盘，
+        # 之前没有人来补写；这里借每秒 tick 在窗口过后把积压的读数补写一次。
+        if self._state_dirty and time.time() - self._state_saved_at >= 60:
+            self._save_state(throttle=True)
         self._render()
 
     def _on_stage_edge(self, old, new):
@@ -3847,6 +4114,8 @@ class GLMWidget:
             self._refresh_source("deepseek", schedule=False)
         if "deepseek_api" not in DISABLED_SOURCES:
             self._refresh_source("deepseek_api", schedule=False)
+        if "opengo" not in DISABLED_SOURCES:
+            self._refresh_source("opengo", schedule=False)
         for slug, home in CODEX_PROFILES:
             key = self._codex_key(slug)
             if key not in DISABLED_SOURCES:
@@ -3865,6 +4134,9 @@ class GLMWidget:
         elif key == "deepseek_api":
             self._spawn_fetch("deepseek_api", fetch_deepseek_api_balance,
                               self._apply_deepseek_api_balance)
+        elif key == "opengo":
+            self._spawn_fetch("opengo", fetch_opengo_usage,
+                              self._apply_opengo_usage)
         elif key and key.startswith("codex"):
             slug = key.split(":", 1)[1] if ":" in key else ""
             home = dict(CODEX_PROFILES).get(slug)
@@ -4005,6 +4277,39 @@ class GLMWidget:
             self._save_state(throttle=True)
         self._render()
 
+    def _apply_opengo_usage(self, result):
+        """UI 线程应用 OpenGo 订阅抓取结果（v1.58）。
+
+        `{"windows": None}` = 未找到 OPENGO_API_KEY 凭据（配置状态，保持挂载
+        `--`，不计失败）；`{"windows": {...}}` = 逐窗口覆盖已有读数（只覆盖
+        本轮返回的窗口，缺的保留旧值）；None = 接口失败，保留旧读数并计入
+        无响应探测。环与环下数字取三窗口里剩余最紧的一个，告警带按同一
+        "最紧剩余" 判定（80% / 100% 已用）。"""
+        self._last_refresh = datetime.now().strftime("%H:%M:%S")
+        self._note_fetch_result("opengo", result is not None)
+        if result is not None:
+            windows = result.get("windows")
+            if windows is None:
+                # 没配置凭据：清空旧窗口，卡上提示未配置（不算故障）
+                self._opengo_note = "no_key"
+                self._opengo = {name: None for name in OPENGO_WINDOWS}
+            elif windows:
+                self._opengo_note = None
+                for name in OPENGO_WINDOWS:
+                    item = windows.get(name)
+                    if isinstance(item, dict):
+                        self._opengo[name] = {
+                            "remaining": float(item["remaining"]),
+                            "reset_ts": float(item.get("reset_ts") or 0.0),
+                        }
+            tightest = self._opengo_tightest()
+            if tightest is not None:
+                self._set_targets(opengo=self._opengo[tightest]["remaining"])
+                self._check_alert("opengo", "OpenGo 订阅",
+                                  self._opengo[tightest]["remaining"])
+            self._save_state(throttle=True)
+        self._render()
+
     def _apply_codex_usage(self, codex, slug=""):
         """UI 线程应用 Codex 抓取结果；失败时保持既有读数，从未有过数据
         则保持 None（虚线空环，不伪造读数）。slug 区分多账号。"""
@@ -4066,7 +4371,7 @@ class GLMWidget:
                 old = self._activity.get(key)
                 self._activity[key] = new
                 if old == "busy" and new != "busy":
-                    if key in ("mimo", "deepseek", "deepseek_api"):
+                    if key in ("mimo", "deepseek", "deepseek_api", "opengo"):
                         # MiMo Desktop 自己就弹「任务完成」通知（设置里的
                         # taskNotifications.completion），每轮对话结束再弹
                         # 一条是重复；DeepSeek 两槽 v1.55 只借 busy 画呼吸
