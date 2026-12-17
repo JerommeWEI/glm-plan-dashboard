@@ -40,6 +40,7 @@ import traceback
 import tkinter as tk
 import winreg
 import winsound
+from collections import OrderedDict
 from datetime import datetime, time as dtime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -1128,473 +1129,6 @@ def _update_quota_snapshot(updates):
         print(f"043 配额快照写入失败: {type(exc).__name__}")
 
 
-# ── MiMo 用量（本机账本为主，远端端点可选）──────────────────────────
-# MiMo 是 token 套餐计量，不是 GLM 那种 5h 窗口百分比，而且**没有
-# 开箱即读的官方额度接口**（实测）：
-#   · Token Plan 网关 token-plan-cn.xiaomimimo.com/v1（tp- key）只有
-#     /v1/models 通，/usage /quota /subscription /dashboard/billing 等
-#     50 多个候选路径全 404，对话响应头也不带限流头；
-#   · 账号级官方接口 mimo-server-cn.xiaomimimo.com/api/user/usage 存在
-#     （返回 {code:0,data:{percent,resetDate}}），但只认小米账号会话
-#     cookie——那份库在 MiMo Desktop 运行期间被独占锁死，读不到。
-# 因此默认走**本机账本**：~/.local/share/mimocode/mimocode.db 里每条
-# assistant 消息都记了 tokens.{input,output,reasoning} 与 providerID、
-# 时间戳，统计「本机本月已消耗」是事实读数，不是编造。
-#
-# 环的分母（套餐月预算）只有使用者知道，可写进 config.json：
-#   "mimo": {
-#     "budget": 10000000,            # 月度 token 预算；不配则环保持虚线，
-#                                    # 但 hover 仍如实显示「本月已用 X」
-#     "url":   "https://…/usage",    # 选填：配了则优先走远端端点
-#     "token": "…",                  # 选填：远端端点凭证
-#     "auth":  "bearer",             # bearer(默认) / header / cookie
-#     "header": "Authorization"      # 选填：自定义头名
-#   }
-#
-# 远端响应里按字段名浅层找读数（≤4 层，命中即停）：remaining* 视为剩余、
-# percent / usedRatio / used* 视为已用；数值 ≤1 按比例 ×100，>1 按百分数。
-# 重置点取 reset* / nextResetTime / expire*，兼容 epoch 秒 / 毫秒 / ISO8601。
-# 两种来源都拿不到数就返回 None——界面走虚线空环 + "--"，绝不伪造读数。
-MIMO_MAX_BYTES = 65536   # 响应体上限（沿用 Codex 的 64KB 约定）
-# mimocode 的库路径跟引擎同一套 XDG 规则：MIMOCODE_HOME 优先，其次
-# XDG_DATA_HOME，再退回 ~/.local/share/mimocode
-_MIMOCODE_HOME = os.environ.get("MIMOCODE_HOME")
-MIMOCODE_DB = (Path(_MIMOCODE_HOME) / "mimocode.db" if _MIMOCODE_HOME
-               else Path(os.environ.get("XDG_DATA_HOME")
-                         or (Path.home() / ".local" / "share"))
-               / "mimocode" / "mimocode.db")
-
-
-def _mimo_section():
-    """读取 config.json 的 mimo 段；缺文件 / 坏 JSON / 没有该段返回 {}。"""
-    try:
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            mimo = json.load(f).get("mimo") or {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return mimo if isinstance(mimo, dict) else {}
-
-
-def _mimo_budget():
-    """月度 token 预算（config.json 的 mimo.budget）；没配或非法返回 None。
-
-    这是唯一没有公开接口可查的数字（套餐总量只在账号侧），因此必须由
-    使用者给出——宁可让环保持虚线，也不拿一个猜的分母去算百分比。"""
-    value = _mimo_section().get("budget")
-    if isinstance(value, bool):
-        return None
-    try:
-        budget = float(value)
-    except (TypeError, ValueError):
-        return None
-    return budget if budget > 0 else None
-
-
-def _mimo_baseline():
-    """返回 (官方已用量, 该时刻的本机账本读数)；缺任一项返回 (None, None)。
-
-    官方已用量只在账号侧（`mimo-server-cn/api/user/usage` 要小米账号会话，
-    那份 cookie 在 MiMo Desktop 运行时被独占锁死），只能由使用者从官网
-    「套餐使用情况」抄一次；`baseline_local` 记下抄数那一刻本机账本的值，
-    之后官方已用 = 基线官方值 + (本机当前 − 基线本机值)——**起点是官网真值、
-    增量是本机真值**，不编数字。别的设备在基线之后的消耗记不进来，
-    这是已知且写进 README 的边界。"""
-    mimo = _mimo_section()
-
-    def _num(key):
-        value = mimo.get(key)
-        if isinstance(value, bool):
-            return None
-        try:
-            n = float(value)
-        except (TypeError, ValueError):
-            return None
-        return n if n >= 0 else None
-
-    used, local = _num("baseline_used"), _num("baseline_local")
-    if used is None or local is None:
-        return None, None
-    return used, local
-
-
-def _mimo_config():
-    """读取 config.json 的 mimo 段，返回 (url, headers)；未配置返回 (None, None)。
-
-    每次刷新都现读文件，改完 config.json 最迟一个刷新周期生效，与 ZCode
-    配置「自动跟随」同一习惯。"""
-    mimo = _mimo_section()
-    url = str(mimo.get("url") or "").strip()
-    token = str(mimo.get("token") or "").strip()
-    if not url:
-        return None, None
-    headers = {"Accept": "application/json", "Accept-Language": "en-US,en"}
-    if token:
-        mode = str(mimo.get("auth") or "bearer").lower()
-        name = str(mimo.get("header") or "Authorization")
-        if mode == "header":          # 自定义头直接放原文（如 X-Api-Key: sk-…）
-            headers[name] = token
-        elif mode == "cookie":        # 手工粘贴的 Cookie 串
-            headers["Cookie"] = token
-        else:                         # bearer（默认）
-            headers[name] = f"Bearer {token}"
-    return url, headers
-
-
-def _validated_mimo_url(url):
-    """SSRF 防护：仅允许 https，DNS 解析后逐 IP 阻断私网 / 环回 / 链路
-    本地 / 保留 / 组播地址。端点由使用者配置，故不做硬编码域名白名单
-    （白名单会让功能在改配置后立刻失效），其余策略与 GLM / Codex 一致。"""
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname:
-        return None
-    try:
-        infos = socket.getaddrinfo(
-            parsed.hostname, 443, socket.AF_UNSPEC, socket.SOCK_STREAM
-        )
-    except socket.gaierror:
-        return None
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_reserved or ip.is_multicast):
-            return None
-    return url
-
-
-def _mimo_find(payload, keys, depth=0):
-    """在 JSON 里按字段名有限深度（≤4 层）查找，返回首个命中值。
-
-    只看 dict 的 key 名与 list 元素，不做模糊匹配——响应结构由使用者的
-    端点决定，宁可找不到也不猜一个数字出来。"""
-    if depth > 4:
-        return None
-    if isinstance(payload, dict):
-        for key in keys:
-            if key in payload and payload[key] is not None:
-                return payload[key]
-        for value in payload.values():
-            found = _mimo_find(value, keys, depth + 1)
-            if found is not None:
-                return found
-    elif isinstance(payload, list):
-        for item in payload:
-            found = _mimo_find(item, keys, depth + 1)
-            if found is not None:
-                return found
-    return None
-
-
-def _mimo_number(value):
-    """把接口给的比例/百分数/带 % 的字符串统一成 0~100 的数值；解析失败返回 None。
-
-    ≤1 视为比例（0.62 → 62），>1 视为百分数——usedRatio 与 percent 两种
-    常见写法都覆盖，避免再按字段名分支。"""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, str):
-        value = value.strip().rstrip("%").strip()
-        try:
-            value = float(value)
-        except ValueError:
-            return None
-    if not isinstance(value, (int, float)) or not math.isfinite(value):
-        return None
-    return value * 100 if 0 <= value <= 1 else value
-
-
-def _mimo_quota_items(payload):
-    """收集响应里 `{name, used, limit}` 形式的配额项，按「plan 优先」返回
-    [(name, used, limit), ...]；没有合法项返回 []。
-
-    平台 `GET /api/v1/tokenPlan/usage` 就是这个形状：
-    `data.usage.items = [{name:"plan_total_token", used, limit, percent}, …]`，
-    同一响应里还会有 `month_total_token` / `compensation_*`——额度环要取
-    `plan_*`，长周期那条（`month_*`）给详情卡当副行。用 used/limit 现算，
-    不信 `percent` 字段（那是两位小数的取整值）。"""
-    candidates = []
-
-    def walk(node, depth):
-        if depth > 4 or len(candidates) > 20:
-            return
-        if isinstance(node, dict):
-            items = node.get("items")
-            if isinstance(items, list):
-                for it in items:
-                    if not isinstance(it, dict):
-                        continue
-                    used, limit = it.get("used"), it.get("limit")
-                    if (isinstance(used, bool) or isinstance(limit, bool)
-                            or not isinstance(used, (int, float))
-                            or not isinstance(limit, (int, float))
-                            or not math.isfinite(used)
-                            or not math.isfinite(limit) or limit <= 0):
-                        continue
-                    name = str(it.get("name") or "")
-                    candidates.append(
-                        (0 if name.startswith("plan") else 1,
-                         name, float(used), float(limit)))
-            for value in node.values():
-                walk(value, depth + 1)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item, depth + 1)
-
-    walk(payload, 0)
-    candidates.sort()
-    return [(name, used, limit) for _pref, name, used, limit in candidates]
-
-
-def _mimo_reset_ts(value):
-    """重置时刻 → epoch 秒：支持秒 / 毫秒 / ISO-8601；解析不出返回 0（等待同步）。"""
-    if isinstance(value, bool) or value is None:
-        return 0.0
-    if isinstance(value, (int, float)):
-        ts = float(value)
-        if ts > 1e12:      # 毫秒
-            ts /= 1000
-        # 远古（<2000 年）与未来（>2100 年）都当垃圾数据，不编倒计时
-        return ts if 946684800 < ts < 4102444800 else 0.0
-    if isinstance(value, str):
-        text = value.strip().replace("Z", "+00:00")
-        try:
-            return _mimo_reset_ts(datetime.fromisoformat(text).timestamp())
-        except ValueError:
-            return 0.0
-    return 0.0
-
-
-_MIMO_USED_KEYS = ("usedRatio", "used_ratio", "usedPercent", "used_percent",
-                   "percent", "usage", "used", "consumed")
-_MIMO_REMAIN_KEYS = ("remaining", "remainingPercent", "remaining_percent",
-                     "left", "remain", "balance")
-
-
-def _fetch_mimo_remote():
-    """调用 config.json 里配置的 MiMo 远端用量端点，返回 dict 或 None。
-
-    未配置 url 时直接返回 None（由调用方退回本机账本）；配了却校验失败 /
-    鉴权失败 / 结构里读不出比例，同样返回 None，不伪造读数。"""
-    url, headers = _mimo_config()
-    if not url:
-        return None
-    url = _validated_mimo_url(url)
-    if not url:
-        print("MiMo 用量端点未通过校验（需 https + 公网地址）")
-        return None
-
-    try:
-        with _OPENER.open(Request(url, headers=headers), timeout=10) as resp:
-            raw = resp.read(MIMO_MAX_BYTES + 1)
-    except (URLError, OSError) as exc:
-        _gate_report("mimo", exc)
-        print(f"MiMo 用量错误: {exc}")
-        return None
-    if len(raw) > MIMO_MAX_BYTES:
-        print("MiMo 用量响应超过大小上限，已丢弃")
-        return None
-    try:
-        body = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        print(f"MiMo 用量响应不是 JSON: {exc}")
-        return None
-    _gate_reset("mimo")
-
-    # 1) 结构化配额项（平台 /api/v1/tokenPlan/usage：items[{name,used,limit}]）
-    #    优先 plan_*，用 used/limit 现算——响应里的 percent 是两位小数取整值
-    budget = _mimo_budget()
-    used_tokens = None
-    remaining = None
-    monthly = None
-    for name, used, limit in _mimo_quota_items(body):
-        if remaining is None:
-            used_tokens, budget = used, limit
-            remaining = (limit - used) / limit * 100
-        elif name.startswith("month") and limit > 0:
-            monthly = (limit - used) / limit * 100
-
-    # 2) 扁平字段（使用者自定义端点常见的 percent / remaining / usedRatio）
-    if remaining is None:
-        remaining = _mimo_number(_mimo_find(body, _MIMO_REMAIN_KEYS))
-    if remaining is None:
-        used = _mimo_number(_mimo_find(body, _MIMO_USED_KEYS))
-        if used is not None:
-            remaining = 100 - used
-    if remaining is None:
-        # 业务层失败（HTTP 200 但 code!=0 / 空 data）要留痕，否则日志一片空白
-        print(f"MiMo 用量接口无额度数据: {str(body)[:150]}")
-        return None
-    remaining = max(0.0, min(100.0, remaining))
-
-    plan = _mimo_find(body, ("plan", "planName", "plan_name", "title",
-                             "subscription", "packageName"))
-    if not isinstance(plan, str) or not plan.strip():
-        plan = None
-    # 兜底只在找到时才写回——无条件赋值会把上面 items 算好的月额度冲成 None
-    monthly_found = _mimo_number(_mimo_find(
-        body, ("monthly", "monthlyRemaining", "monthly_remaining",
-               "monthRemaining", "month_remaining", "monthPercent")))
-    if monthly is None:
-        monthly = monthly_found
-    return {
-        "remaining": remaining,
-        "reset_ts": _mimo_reset_ts(_mimo_find(
-            body, ("reset_ts", "resetAt", "reset_at", "resetDate",
-                   "reset_date", "nextResetTime", "next_reset_time",
-                   "expires_at", "expire_at", "expireAt"))),
-        "plan": plan,
-        "monthly_remaining": (max(0.0, min(100.0, monthly))
-                              if monthly is not None else None),
-        "used_tokens": used_tokens,
-        "budget": budget,
-        "source": "remote",
-    }
-
-
-def _fmt_tokens(n):
-    """token 数缩写：1234 → 1.2K，2400000 → 2.4M，11000000000 → 11.0B。
-
-    Token Plan 的月预算是十亿级（实测 11B），没有 B 档会显示成
-    「11000.0M」，详情卡右列只有 ~74px 根本放不下。"""
-    n = float(n)
-    if n >= 1_000_000_000:
-        return f"{n / 1_000_000_000:.1f}B"
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.1f}M"
-    if n >= 1_000:
-        return f"{n / 1_000:.1f}K"
-    return f"{n:.0f}"
-
-
-def _mimo_month_bounds(now=None):
-    """自然月窗口的 (起, 止) epoch 毫秒——Token Plan 按月计量，本机账本
-    就按当前自然月统计，跨月自动归零。"""
-    now = now or datetime.now()
-    start = datetime(now.year, now.month, 1)
-    end = (datetime(now.year + 1, 1, 1) if now.month == 12
-           else datetime(now.year, now.month + 1, 1))
-    return start.timestamp() * 1000, end.timestamp() * 1000
-
-
-def _fetch_mimo_local():
-    """统计 MiMo 已用 token（官方基线 + 本机增量），返回 dict 或 None。
-
-    只读打开（`mode=ro`，优先可见 WAL）且不落任何写操作；库不存在 / 被锁 /
-    查询失败都返回 None。
-
-    **口径**：assistant 消息的 `tokens.input+output+reasoning+cache.read+
-    cache.write`（即引擎的 `total`，**含缓存读**）——对过账：官网显示
-    664,754,691 已用，本机同口径 18 小时只有 102.7M，扣掉 cache.read 的
-    旧口径更是只有 4.2M，所以缓存读必须算进来才和官方一个量纲。provider
-    只取 MiMo 自家（`mimo-desktop` 走桌面代理、`xiaomi*` 走 Token Plan /
-    计费网关），别的供应商不算进 MiMo。
-
-    **基线**：官方已用量只在账号侧查不到，由使用者从官网抄一次写进
-    config（`baseline_used` + 同刻的 `baseline_local` + `baseline_at`）。
-    最终已用 = 官方基线 + (本机装机以来 − 基线时刻的本机值)。
-    **配了基线就改用「有史以来全部本机消耗」而不是自然月窗口**——官网
-    套餐是「11-12 到期」那种 13 号对 12 号的滚动周期，跟自然月对不齐，
-    按自然月切会让基线在月初失效、已用量凭空掉回基线。没配基线才退回
-    自然月口径（文案也写明是「本机本月」）。
-    环的百分比只在配了 `mimo.budget` 时才算，否则保持虚线但如实报已用量。"""
-    if not MIMOCODE_DB.exists():
-        return None
-    lo, hi = _mimo_month_bounds()
-    import sqlite3
-    # 必须先试 mode=ro：`immutable=1` 的语义是「文件不可变，忽略锁与 WAL」，
-    # 会整个跳过 mimocode.db-wal——而主库几十分钟才 checkpoint 一次（实测
-    # 主库 mtime 落后 45 分钟），导致读到旧快照、最多滞后 45 分钟、少算
-    # 46 万 token。mode=ro 看得见 WAL 里的最新写入；只有 WAL 打不开
-    #（没有 -shm / 库被非 WAL 方式持有）时才退回 immutable，至少读到主库。
-    rows = None
-    last_error = None
-    for uri in (f"file:{MIMOCODE_DB}?mode=ro",
-                f"file:{MIMOCODE_DB}?mode=ro&immutable=1"):
-        try:
-            conn = sqlite3.connect(uri, uri=True)
-        except sqlite3.Error as exc:
-            last_error = exc
-            continue
-        try:
-            rows = conn.execute(
-                "select data from message where data like '%\"role\":\"assistant\"%'"
-            ).fetchall()
-        except sqlite3.Error as exc:
-            last_error = exc
-        finally:
-            conn.close()
-        if rows is not None:
-            break
-    if rows is None:
-        print(f"MiMo 本机账本查询失败: {last_error}")
-        return None
-
-    baseline_used, baseline_local = _mimo_baseline()
-    mimo = _mimo_section()
-    try:
-        baseline_at = float(mimo.get("baseline_at") or 0)
-    except (TypeError, ValueError):
-        baseline_at = 0.0
-    applied = (baseline_used is not None and baseline_local is not None
-               and 0 < baseline_at <= time.time() + 86400)
-
-    local_all = 0    # 装机以来全部（基线模式用这个）
-    local_month = 0  # 自然月内（无基线模式用这个）
-    seen = 0
-    for (raw,) in rows:
-        try:
-            msg = json.loads(raw)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        provider = str(msg.get("providerID") or "")
-        if provider != "mimo-desktop" and not provider.startswith("xiaomi"):
-            continue
-        tokens = msg.get("tokens") or {}
-        cache = tokens.get("cache") or {}
-        value = (int(tokens.get("input") or 0)
-                 + int(tokens.get("output") or 0)
-                 + int(tokens.get("reasoning") or 0)
-                 + int(cache.get("read") or 0)
-                 + int(cache.get("write") or 0))
-        local_all += value
-        ts = (msg.get("time") or {}).get("created") or 0
-        if lo <= ts < hi:
-            local_month += value
-        seen += 1
-    if not seen:
-        return None
-    _gate_reset("mimo")
-
-    used = (baseline_used + max(0.0, local_all - baseline_local)
-            if applied else local_month)
-
-    budget = _mimo_budget()
-    return {
-        # 没有预算就没有百分比：remaining 保持 None → 虚线空环
-        "remaining": (max(0.0, min(100.0, (budget - used) / budget * 100))
-                      if budget else None),
-        "reset_ts": 0.0,
-        "plan": None,
-        "monthly_remaining": None,
-        "used_tokens": used,
-        "local_used": local_all,
-        "baseline_used": baseline_used if applied else None,
-        "budget": budget,
-        "source": "local",
-    }
-
-
-def fetch_mimo_usage():
-    """MiMo 用量统一入口：配了远端端点就用远端，否则退回本机账本。
-
-    返回 {"remaining": 0~100|None, "reset_ts": epoch 秒, "plan": 套餐名|None,
-          "monthly_remaining": 0~100|None, "used_tokens": int|None,
-          "budget": 数字|None, "source": "remote"|"local"}；两种来源都拿
-    不到数返回 None（虚线空环 + "--"，不伪造读数）。"""
-    return _fetch_mimo_remote() or _fetch_mimo_local()
-
-
 # ── 会话活动检测（闲忙状态）───────────────────────────────────────────
 # 借鉴 Codenotch 的会话状态可视化：各源忙闲不看 API，看本机 CLI 的会话文件
 # 写入信号——rollout / event jsonl 持续写入即「忙」，停写但进程还在即
@@ -1609,18 +1143,11 @@ def _activity_watchers():
     """每个额度源的活动信号：(目标列表, 进程映像名关键字, 文件后缀)。
 
     目标既可以是**目录**（walk 整棵树找匹配后缀的文件），也可以是**单个
-    文件**（只 stat 它本身）——MiMo 的账本是 sqlite，活跃信号必须看
-    mimocode.db-wal：主库几十分钟才 checkpoint 一次，看主库会滞后几十
-    分钟，而 WAL 每次落库（消息、任务、记忆）都会更新 mtime。
-
-    - GLM：Claude Code 走 GLM 中转，会话写在 ~/.claude/projects/**/*.jsonl
-    - Codex：各账号目录 sessions/**/rollout-*.jsonl（slug 账号各自独立）
-    - MiMo：mimocode.db 主库 + -wal（文件直取，不 walk）
+    文件**（只 stat 它本身）。GLM 的 Claude Code 会话在 ~/.claude/projects/**/*.jsonl；
+    Codex 各账号目录 sessions/**/rollout-*.jsonl（slug 账号各自独立）。
     """
     watchers = {
         "glm": ([Path.home() / ".claude" / "projects"], ("claude",), (".jsonl",)),
-        "mimo": ([MIMOCODE_DB, MIMOCODE_DB.with_name("mimocode.db-wal")],
-                 ("xiaomi mimo",), (".db", "-wal")),
     }
     for slug, home in CODEX_PROFILES:
         key = "codex" if not slug else f"codex:{slug}"
@@ -1677,9 +1204,9 @@ def _running_process_names():
 def _newest_mtime(targets, suffix):
     """目标列表中匹配后缀者的最新 mtime（epoch 秒）；无匹配返回 0。
 
-    target 是目录就 walk 整棵树，是文件就直接 stat 它本身（sqlite 这种
-    单文件数据源没法按目录找，且 walk 一棵几万文件的树只为 stat 一个
-    文件太浪费）。suffix 可以是元组，`str.endswith` 原生支持。"""
+    target 是目录就递归 scandir 整棵树（DirEntry.stat 复用目录枚举带回的
+    时间，不再每个文件一次 os.stat），是文件就直接 stat 它本身。
+    suffix 可以是元组，`str.endswith` 原生支持。"""
     newest = 0.0
     for root in targets:
         try:
@@ -1690,16 +1217,22 @@ def _newest_mtime(targets, suffix):
                 if mtime > newest:
                     newest = mtime
                 continue
-            for dirpath, _dirnames, filenames in os.walk(root):
-                for name in filenames:
-                    if not name.endswith(suffix):
-                        continue
-                    try:
-                        mtime = os.path.getmtime(os.path.join(dirpath, name))
-                    except OSError:
-                        continue
-                    if mtime > newest:
-                        newest = mtime
+            stack = [os.fspath(root)]
+            while stack:
+                try:
+                    with os.scandir(stack.pop()) as it:
+                        for e in it:
+                            try:
+                                if e.is_dir(follow_symlinks=False):
+                                    stack.append(e.path)
+                                elif e.name.endswith(suffix):
+                                    mtime = e.stat().st_mtime
+                                    if mtime > newest:
+                                        newest = mtime
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
         except OSError:
             continue
     return newest
@@ -1748,55 +1281,48 @@ DSH_PROVIDER_TO_SLOT = {
     # OpenGo 走 DSH 的 provider id "opengo"（profile 里 displayName=OpenGo）
     "opengo": "opengo",
 }
-_dsh_activity_cache = {}   # path -> (mtime_ns, size, provider, turn_open)
+_dsh_activity_cache = {}   # path -> 增量解析状态（见 _dsh_session_turn_state）
 
 
-def _dsh_session_paths():
-    """DSH 会话日志路径：<DSH_HOME>/sessions/**/session.v4.jsonl.zstd。"""
+def _dsh_session_entries():
+    """DSH 会话日志的 (path, mtime_ns, size) 列表。
+
+    直接递归 os.scandir：DirEntry.stat() 在 Windows 上复用目录枚举带回的
+    时间/大小，不用对 880+ 个文件逐个 os.stat（旧版约 28 ms/轮）。"""
     cred = _deepseek_credentials_path()
+    entries = []
     if cred is None:
-        return []
-    sessions = cred.parent / "sessions"
-    if not sessions.is_dir():
-        return []
-    paths = []
-    try:
-        for dirpath, _dirnames, filenames in os.walk(sessions):
-            if "session.v4.jsonl.zstd" in filenames:
-                paths.append(os.path.join(dirpath, "session.v4.jsonl.zstd"))
-    except OSError:
-        return []
-    return paths
+        return entries
+    stack = [os.fspath(cred.parent / "sessions")]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                for e in it:
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                        elif e.name == "session.v4.jsonl.zstd":
+                            st = e.stat()
+                            entries.append((e.path, st.st_mtime_ns,
+                                            st.st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return entries
 
 
-def _dsh_session_turn_state(path):
-    """解析单个 DSH 会话日志，返回 (provider, turn_open)。
-
-    解压结果按 (mtime_ns, size) 缓存：文件没变就复用上次解析。
-    追加写入过程中偶发截断/解压失败时沿用上一次成功结果。"""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None, False
-    cached = _dsh_activity_cache.get(path)
-    if (cached is not None and cached[0] == st.st_mtime_ns
-            and cached[1] == st.st_size):
-        return cached[2], cached[3]
-    try:
-        import zstandard
-        with open(path, "rb") as fh:
-            with zstandard.ZstdDecompressor().stream_reader(fh) as reader:
-                raw = reader.read().decode("utf-8", "replace")
-    except Exception:
-        return (cached[2], cached[3]) if cached is not None else (None, False)
-    provider = cached[2] if cached is not None else None
-    turn_open = cached[3] if cached is not None else False
-    for line in raw.splitlines():
-        if not line:
+def _dsh_parse_events(state, buf):
+    """把新解压出的字节按行喂给增量状态：只关心 turn 的开/合与 provider。"""
+    lines = (state["pending"] + buf).split(b"\n")
+    state["pending"] = lines.pop()          # 尾巴可能是半行，留到下次
+    provider, turn_open = state["provider"], state["turn_open"]
+    for line in lines:
+        if not line.strip():
             continue
         try:
             ev = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, UnicodeDecodeError):
             continue
         typ = ev.get("type")
         if typ == "turn/start":
@@ -1814,8 +1340,140 @@ def _dsh_session_turn_state(path):
             p = cfg.get("provider")
             if isinstance(p, str):
                 provider = p
-    _dsh_activity_cache[path] = (st.st_mtime_ns, st.st_size, provider, turn_open)
-    return provider, turn_open
+    state["provider"] = provider
+    state["turn_open"] = turn_open
+
+
+def _dsh_session_turn_state(path, mtime_ns=None, size=None):
+    """解析单个 DSH 会话日志，返回 (provider, turn_open)。
+
+    v1.59：日志由多个独立 zstd 帧顺序追加，stream_reader 读到 EOF 后
+    fh.tell() 停在最后一个完整帧的边界——记住压缩偏移 pos，下次只
+    seek(pos) 解压新追加的帧；pending 承接半行。文件变小/重写则从头
+    重来；解压失败（写到一半的帧）沿用上次成功状态，下轮再试。
+    mtime_ns/size 可由 _dsh_session_entries() 的 scandir 结果传入。"""
+    if mtime_ns is None or size is None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None, False
+        mtime_ns, size = st.st_mtime_ns, st.st_size
+    cached = _dsh_activity_cache.get(path)
+    if (cached is not None and cached["mtime_ns"] == mtime_ns
+            and cached["size"] == size):
+        return cached["provider"], cached["turn_open"]
+    if cached is None or size <= cached["pos"]:
+        state = {"pos": 0, "pending": b"", "provider": None, "turn_open": False}
+        start = 0
+    else:
+        state = dict(cached)
+        start = cached["pos"]
+    try:
+        import zstandard
+        dctx = zstandard.ZstdDecompressor()
+    except Exception:
+        return ((cached["provider"], cached["turn_open"])
+                if cached is not None else (None, False))
+    try:
+        with open(path, "rb") as fh:
+            if start:
+                fh.seek(start)
+            reader = dctx.stream_reader(fh, read_across_frames=True)
+            try:
+                buf = reader.read()
+                pos = fh.tell()     # 必须先于 reader.close() 取偏移
+            finally:
+                reader.close()
+    except Exception:
+        if start == 0:
+            return ((cached["provider"], cached["turn_open"])
+                    if cached is not None else (None, False))
+        return _dsh_session_full_scan(path, mtime_ns, size, cached, dctx)
+    _dsh_parse_events(state, buf)
+    state.update(pos=pos, mtime_ns=mtime_ns, size=size)
+    _dsh_activity_cache[path] = state
+    return state["provider"], state["turn_open"]
+
+
+def _dsh_session_full_scan(path, mtime_ns, size, cached, dctx):
+    """增量读失败（半帧/重写）时从头解一遍；再失败就沿用旧状态。"""
+    try:
+        with open(path, "rb") as fh:
+            reader = dctx.stream_reader(fh, read_across_frames=True)
+            try:
+                buf = reader.read()
+                pos = fh.tell()
+            finally:
+                reader.close()
+    except Exception:
+        return ((cached["provider"], cached["turn_open"])
+                if cached is not None else (None, False))
+    state = {"pos": 0, "pending": b"", "provider": None, "turn_open": False}
+    _dsh_parse_events(state, buf)
+    state.update(pos=pos, mtime_ns=mtime_ns, size=size)
+    _dsh_activity_cache[path] = state
+    return state["provider"], state["turn_open"]
+
+
+_dsh_session_watch = {"entries": {}, "dirs": set(), "last_full": 0.0}
+_DSH_FULL_SCAN_TTL = 15.0
+
+
+def _dsh_session_hot_entries(now):
+    """本轮要细看的 (path, mtime_ns, size)：新出现的会话 + 15 分钟内写过的。
+
+    全量枚举 887 个会话文件约 50 ms，只每 15 s 做一次（_dsh_session_entries）。
+    其余轮次只 scandir 16 个 workspace 目录找新会话目录（约 1.2 ms），
+    再对十几个热文件 os.stat（约 0.2 ms）。冷文件若被续写，最多 15 s 后
+    的全量枚举会重新发现它。"""
+    watch = _dsh_session_watch
+    entries = watch["entries"]
+    if now - watch["last_full"] >= _DSH_FULL_SCAN_TTL or not entries:
+        entries.clear()
+        for path, mtime_ns, size in _dsh_session_entries():
+            entries[path] = (mtime_ns, size)
+        watch["dirs"] = {os.path.dirname(p) for p in entries}
+        watch["last_full"] = now
+    cred = _deepseek_credentials_path()
+    if cred is not None:
+        try:
+            with os.scandir(os.fspath(cred.parent / "sessions")) as it:
+                workspaces = [e.path for e in it
+                              if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            workspaces = []
+        for ws in workspaces:
+            try:
+                with os.scandir(ws) as it:
+                    for e in it:
+                        if not e.is_dir(follow_symlinks=False):
+                            continue
+                        if e.path in watch["dirs"]:
+                            continue
+                        watch["dirs"].add(e.path)
+                        p = os.path.join(e.path, "session.v4.jsonl.zstd")
+                        try:
+                            st = os.stat(p)
+                        except OSError:
+                            continue
+                        entries[p] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    hot = []
+    now_ns = now * 1e9
+    window_ns = ACTIVITY_BLOCKED_WINDOW * 1e9
+    for path, (mtime_ns, size) in list(entries.items()):
+        if now_ns - mtime_ns > window_ns:
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue            # 文件被删：留到下次全量枚举再清
+        mtime_ns, size = st.st_mtime_ns, st.st_size
+        entries[path] = (mtime_ns, size)
+        if now_ns - mtime_ns <= window_ns:
+            hot.append((path, mtime_ns, size))
+    return hot
 
 
 def _scan_deepseek_activity(now=None):
@@ -1825,14 +1483,8 @@ def _scan_deepseek_activity(now=None):
     不做 90 秒的尾随：turn 一结束就停，呼吸只代表「现在还在跑」。"""
     states = {"deepseek": "idle", "deepseek_api": "idle", "opengo": "idle"}
     now = time.time() if now is None else now
-    for path in _dsh_session_paths():
-        try:
-            mt = os.path.getmtime(path)
-        except OSError:
-            continue
-        if now - mt > ACTIVITY_BLOCKED_WINDOW:
-            continue
-        provider, turn_open = _dsh_session_turn_state(path)
+    for path, mtime_ns, size in _dsh_session_hot_entries(now):
+        provider, turn_open = _dsh_session_turn_state(path, mtime_ns, size)
         if not turn_open:
             continue
         slot = DSH_PROVIDER_TO_SLOT.get(provider)
@@ -2021,12 +1673,12 @@ RAIL_RADIUS = WIDGET_W // 2
 # 暂时停用的源：既不进状态轨，也不参与周期刷新与闲忙通知。停用 ≠ 故障摘牌
 # ——摘牌仍会周期探测、成功一次就复活并刷日志；这里是彻底关掉。需要停用某个
 # 源时把它的 key 加进这个元组即可：fetch、图标、详情卡、告警代码全都还在。
-DISABLED_SOURCES = ("codex:bili", "mimo")
+DISABLED_SOURCES = ("codex:bili",)
 
 _SLOT_KEYS = (["glm"]
               + ["codex" if not slug else f"codex:{slug}"
                  for slug, _ in CODEX_PROFILES]
-              + ["deepseek", "deepseek_api", "opengo", "mimo", "pomo"])
+              + ["deepseek", "deepseek_api", "opengo", "pomo"])
 SLOT_LAYOUT = tuple(k for k in _SLOT_KEYS if k not in DISABLED_SOURCES)
 
 
@@ -2058,8 +1710,6 @@ RED = (255, 69, 58, 255)        # iOS systemRed：<15%（数字同步染红）
 GLM_BLUE = (18, 105, 203, 255)  # GLM 主色：深蓝
 CODEX_MAGENTA = (214, 51, 132, 255)  # Codex 主色：洋红（色相 320–335° 是全卡唯一空闲区间，避开蓝/绿/紫/teal 与告警三色）
 CODEX_DISC = (192, 38, 110, 255)      # Codex 底盘：洋红深一档
-MIMO_ORANGE = (255, 105, 0, 255)      # MiMo 主色：小米橙 #FF6900（与 iOS 告警橙 #FF9F0A 相邻但更红）
-MIMO_DISC = (214, 84, 0, 255)         # MiMo 底盘：深一档，压住与额度告警橙的相似度
 FOCUS_COLOR = (191, 90, 242, 255)   # Apple 专注紫：工作阶段
 REST_COLOR = (100, 210, 255, 255)   # teal：休息阶段
 OFF_COLOR = (142, 142, 147, 255)    # iOS systemGray：非工作时段（待机/午休/下班/假日）
@@ -2417,34 +2067,6 @@ def _draw_opengo_mark(d, cx, cy, size):
                 fill=OPENCODE_INNER)
 
 
-def _draw_mimo_mark(d, cx, cy, size):
-    """MiMo 的橙色圆盘剪影：白色对话气泡 + 右上四角火花。
-
-    与 GLM 晶体 / Codex ❯_ / 番茄沙漏同属高对比简洁剪影——
-    12px 下可辨识优先于品牌还原：气泡是实心白块（远看轮廓唯一），
-    火花压在右上角补足「AI 助手」语义，两块之间留出
-    约 0.3×半径的缺口，缩图后仍读得出是两个元素。"""
-    h = size / 2
-    white = (255, 255, 255, 255)
-    # 气泡：偏左下的圆角矩形，尾巴又宽又短——缩到 12px 后「细长尖尾」
-    # 会读成一面旗而不是对话气泡，宽尾才是这个尺寸下的稳定轮廓
-    bl, bt = cx - h * 0.92, cy - h * 0.58
-    br, bb = cx + h * 0.10, cy + h * 0.28
-    d.rounded_rectangle([bl, bt, br, bb], radius=h * 0.28, fill=white)
-    d.polygon([(cx - h * 0.72, bb - h * 0.12),
-               (cx - h * 0.84, bb + h * 0.46),
-               (cx - h * 0.06, bb - h * 0.12)], fill=white)
-    # 火花：四角星（外尖锐、内收腰），落在右上缺口之外
-    sx, sy = cx + h * 0.78, cy - h * 0.62
-    ro, ri = h * 0.36, h * 0.11
-    points = []
-    for i in range(8):
-        angle = math.radians(-90 + i * 45)
-        r = ro if i % 2 == 0 else ri
-        points.append((sx + math.cos(angle) * r, sy + math.sin(angle) * r))
-    d.polygon(points, fill=white)
-
-
 def _draw_pomodoro_mark(d, cx, cy, size, color):
     """番茄阶段使用简洁沙漏，工作/休息/非工作只变色，不改变图形语义。"""
     half_w, half_h = size * 0.32, size * 0.44
@@ -2538,42 +2160,54 @@ def _draw_breath_ring(img, cx, cy, radius, stroke, color, now,
     img.alpha_composite(layer, (left, top))
 
 
-def create_widget_image(values, pomo, dim, activity=None, glass=False,
-                        slots=None, now=None):
-    """生成窄幅状态轨：GLM、Codex（可多账号）、DeepSeek、MiMo 与番茄阶段图标。
+_SLOT_TILE_H = 72
+_SLOT_TILE_CACHE = OrderedDict()   # 状态签名 -> 44×72 RGBA 瓦片（v1.59）
+_SLOT_TILE_CACHE_MAX = 420
+_RAIL_BG_CACHE = {}
+_RAIL_BG_BIG_CACHE = {}
 
-    主轨只呈现各源最关键的一格读数（GLM 短期额度、Codex 周预算、
-    DeepSeek 余额档位、当前番茄阶段）；重置、周/月额度和精确读数保留在
-    hover 详情面板中。**DeepSeek 例外（v1.51）**：圆环画满环、颜色按余额
-    档位（>¥50 蓝 / ¥5–50 黄 / ≤¥5 红），环下写整数元，不再是百分比；
-    图标蓝底白鲸鱼恒不变色。
-    **MiMo 槽是例外（v1.45）**：不显示任何用量，只画图标 + 暗色轨道 +
-    柔光呼吸灯（会话闲忙指示）。activity 给出各额度源的
-    会话闲忙态叠加。
-    slots 为当前可见槽位（默认全量）：被判无响应的源由调用方整体摘掉，
-    轨道高度随可见槽数收缩。"""
-    keys = tuple(slots) if slots is not None else SLOT_KEYS
-    specs = _slot_specs(keys)
-    height = _widget_h(len(keys))
+
+def _rail_background_big(n):
+    """3× 超采样的整轨底板（圆角底板 + 描边），按槽数缓存。"""
+    big = _RAIL_BG_BIG_CACHE.get(n)
+    if big is None:
+        s = SS
+        height = _widget_h(n)
+        big = Image.new("RGBA", (WIDGET_W * s, height * s), (0, 0, 0, 0))
+        bd = ImageDraw.Draw(big)
+        bd.rounded_rectangle([0, 0, WIDGET_W * s - 1, height * s - 1],
+                             radius=RAIL_RADIUS * s, fill=RAIL_BG,
+                             outline=RAIL_HAIRLINE, width=2)
+        _RAIL_BG_BIG_CACHE[n] = big
+    return big
+
+
+def _rail_background(n):
+    """状态轨 1× 底图，按槽数缓存；整帧不再重画底板。"""
+    bg = _RAIL_BG_CACHE.get(n)
+    if bg is None:
+        bg = _rail_background_big(n).resize((WIDGET_W, _widget_h(n)), Image.LANCZOS)
+        _RAIL_BG_CACHE[n] = bg
+    return bg
+
+
+def _draw_slot_tile(key, i, n, values, pomo, dim, activity, now):
+    """把第 i 个槽画成一张 44×72 的局部瓦片（先 3× 超采样再缩回）。
+
+    瓦片自带该槽位置的 3× 底板切片（与整轨画布上的相应区域完全一致），
+    因此「底板+槽内容」整体 LANCZOS 回 1× 再贴回底图，与 v1.58 的整轨
+    超采样逐像素等价（透明瓦片先缩后叠会让文字抗锯齿边略发暗）。
+    局部坐标里槽心固定在 y=28（原 specs[i][1] 去掉 60·i 的偏移）。
+    now 由调用方按 100ms 量化，呼吸/脉冲相位因此可缓存。"""
     s = SS
-    cw, ch = WIDGET_W * s, height * s
-    img = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    cw, ch = WIDGET_W * s, _SLOT_TILE_H * s
+    img = _rail_background_big(n).crop((0, 60 * i * s, cw, 60 * i * s + ch))
     d = ImageDraw.Draw(img)
-
-    d.rounded_rectangle([0, 0, cw - 1, ch - 1], radius=RAIL_RADIUS * s,
-                        fill=RAIL_BG, outline=RAIL_HAIRLINE, width=2)
-
     cx = cw / 2
+    cy = 28 * s
     radius, stroke = 15 * s, 3 * s
-    # v1.54：LLM 槽外圈统一半径 15px / 线宽 1.8px；v1.55 线宽加倍到 3.6px
-    # （含 busy 呼吸环与 API 余额鲸鱼环）；番茄钟不是 LLM，仍用 3px 粗环。
     llm_stroke = int(round(WHALE_API_RING_STROKE * s))
     glyph_size = 12 * s
-    activity = activity or {}
-    if now is None:
-        now = time.time()
-    # v1.57：两条鲸鱼各管各的 provider（不联动）——只有 activity 里标 busy
-    # 的那一槽才亮冷白 busy 环；被调用时的底环动画两槽同款（见下）。
     pct_font = _load_font(NUM_FONT, 11 * s)
 
     def draw_text(y, text, color):
@@ -2590,96 +2224,140 @@ def create_widget_image(values, pomo, dim, activity=None, glass=False,
         d.line([(cx - glyph_size * 0.28, cy), (cx + glyph_size * 0.28, cy)],
                fill=OFF_COLOR, width=max(2, s))
 
-    for i, key in enumerate(keys):
-        cy = specs[i][1] * s
-        if key == "deepseek":
-            # v1.51：满环按余额档位着色；图标蓝盘白鲸鱼不随预警变色，环下写整数元
-            balance = values.get("deepseek")
-            ring_color = (OFF_COLOR if balance is None
-                          else _deepseek_ring_color(balance))
-            if activity.get("deepseek") == "busy":
-                # v1.56/v1.57：只有本槽在调用时才换成第二条同款底环——余额
-                # 档位色呼吸环打底，再叠同样的冷白 busy 环；不再两条联动。
-                _draw_breath_ring(img, cx, cy, WHALE_API_RING_RADIUS * s,
-                                  WHALE_API_RING_STROKE * s, ring_color, now)
-            elif balance is None:
-                _draw_ring(d, img, cx, cy, radius, llm_stroke, 0.0,
-                           DEEPSEEK_BLUE, no_data=True)
-            else:
-                _draw_ring(d, img, cx, cy, radius, llm_stroke, 1.0,
-                           _deepseek_ring_color(balance))
-            _draw_icon_disc(d, cx, cy, glyph_size * 0.75, DEEPSEEK_DISC)
-            _draw_deepseek_mark(img, cx, cy, glyph_size)
-            draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
-                      TEXT_DIM if balance is None else TEXT_SUB)
-            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
-            continue
-        if key == "deepseek_api":
-            # v1.53：DeepSeek API Key 余额（人民币）——第二只鲸鱼槽。
-            # U 底 + 鲸鱼宠物；最外围呼吸圈随余额档位换色（同平台余额槽：
-            # >¥50 蓝 / ¥5–50 黄 / ≤¥5 红），无数据用中性灰呼吸。
-            balance = values.get("deepseek_api")
-            ring_color = (OFF_COLOR if balance is None
-                          else _deepseek_ring_color(balance))
+    if key == "deepseek":
+        # v1.51：满环按余额档位着色；图标蓝盘白鲸鱼不随预警变色，环下写整数元
+        balance = values.get("deepseek")
+        ring_color = (OFF_COLOR if balance is None
+                      else _deepseek_ring_color(balance))
+        if activity.get("deepseek") == "busy":
+            # v1.56/v1.57：只有本槽在调用时才换成第二条同款底环——余额
+            # 档位色呼吸环打底，再叠同样的冷白 busy 环；不再两条联动。
             _draw_breath_ring(img, cx, cy, WHALE_API_RING_RADIUS * s,
                               WHALE_API_RING_STROKE * s, ring_color, now)
-            _draw_deepseek_api_mark(img, cx, cy)
-            d = ImageDraw.Draw(img)
-            draw_text(specs[i][1] + 19, _fmt_deepseek_short(balance),
-                      TEXT_DIM if balance is None else TEXT_SUB)
-            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
-            continue
-        if key == "opengo":
-            # v1.58：OpenGo 订阅（3 窗口共用额度）——环与数字取三窗口里剩余
-            # 最紧的一个；<20% 环与数字转红，告警小点沿用 _draw_quota_badge。
-            remaining = values.get("opengo")
-            hot = remaining is not None and remaining < 20
-            _draw_ring(d, img, cx, cy, radius, llm_stroke,
-                       0 if remaining is None else remaining / 100,
-                       RED if hot else OPENGO_AQUA, no_data=remaining is None)
-            _draw_opengo_mark(d, cx, cy, glyph_size)
-            _draw_quota_badge(d, cx, cy, radius, remaining)
-            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
-            draw_percentage(specs[i][1] + 19, remaining, RED if hot else None)
-            continue
-        if key == "mimo":
-            # v1.45：MiMo 槽只做**会话活跃指示**，不显示任何用量——橙盘 + 图标
-            # + 柔光呼吸灯（忙=白色呼吸、等你输入=琥珀脉冲），环只画暗色轨道
-            # 不画额度弧，环下不写百分比、也不弹额度小点
-            _draw_ring(d, img, cx, cy, radius, stroke, 0.0, MIMO_ORANGE)
-            _draw_icon_disc(d, cx, cy, glyph_size * 0.75, MIMO_DISC)
-            _draw_mimo_mark(d, cx, cy, glyph_size)
-            _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
-            continue
-        if key == "pomo":
-            stage_color = _stage_color(pomo["stage"])
-            if dim:
-                stage_color = stage_color[:3] + (int(255 - 145 * dim),)
-            _draw_ring(d, img, cx, cy, radius, stroke,
-                       pomo["progress"], stage_color)
-            _draw_icon_disc(d, cx, cy, glyph_size * 0.75, stage_color)
-            _draw_pomodoro_mark(d, cx, cy, glyph_size, (248, 248, 250, 255))
-            draw_percentage(specs[i][1] + 19, pomo["progress"] * 100)
-            continue
+        elif balance is None:
+            _draw_ring(d, img, cx, cy, radius, llm_stroke, 0.0,
+                       DEEPSEEK_BLUE, no_data=True)
+        else:
+            _draw_ring(d, img, cx, cy, radius, llm_stroke, 1.0,
+                       _deepseek_ring_color(balance))
+        _draw_icon_disc(d, cx, cy, glyph_size * 0.75, DEEPSEEK_DISC)
+        _draw_deepseek_mark(img, cx, cy, glyph_size)
+        draw_text(47, _fmt_deepseek_short(balance),
+                  TEXT_DIM if balance is None else TEXT_SUB)
+        _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
+        return img.resize((WIDGET_W, _SLOT_TILE_H), Image.LANCZOS)
 
-        remaining = values.get(key)
-        ring_color = GLM_BLUE if key == "glm" else CODEX_MAGENTA
+    if key == "deepseek_api":
+        # v1.53：DeepSeek API Key 余额（人民币）——第二只鲸鱼槽。
+        # U 底 + 鲸鱼宠物；最外围呼吸圈随余额档位换色（同平台余额槽：
+        # >¥50 蓝 / ¥5–50 黄 / ≤¥5 红），无数据用中性灰呼吸。
+        balance = values.get("deepseek_api")
+        ring_color = (OFF_COLOR if balance is None
+                      else _deepseek_ring_color(balance))
+        _draw_breath_ring(img, cx, cy, WHALE_API_RING_RADIUS * s,
+                          WHALE_API_RING_STROKE * s, ring_color, now)
+        _draw_deepseek_api_mark(img, cx, cy)
+        d = ImageDraw.Draw(img)
+        draw_text(47, _fmt_deepseek_short(balance),
+                  TEXT_DIM if balance is None else TEXT_SUB)
+        _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
+        return img.resize((WIDGET_W, _SLOT_TILE_H), Image.LANCZOS)
+
+    if key == "opengo":
+        # v1.58：OpenGo 订阅（3 窗口共用额度）——环与数字取三窗口里剩余
+        # 最紧的一个；<20% 环与数字转红，告警小点沿用 _draw_quota_badge。
+        remaining = values.get("opengo")
+        hot = remaining is not None and remaining < 20
         _draw_ring(d, img, cx, cy, radius, llm_stroke,
                    0 if remaining is None else remaining / 100,
-                   ring_color, no_data=remaining is None)
-        if key == "glm":
-            # v1.51：GLM 换成黑白 Z 标，底盘由标记函数自带（黑方块），不画蓝盘
-            _draw_glm_mark(d, cx, cy, glyph_size)
-        elif remaining is None:
-            draw_no_data_dash(cy)
-        else:
-            _draw_icon_disc(d, cx, cy, glyph_size * 0.75, CODEX_DISC)
-            _draw_codex_mark(d, cx, cy, glyph_size)
+                   RED if hot else OPENGO_AQUA, no_data=remaining is None)
+        _draw_opengo_mark(d, cx, cy, glyph_size)
         _draw_quota_badge(d, cx, cy, radius, remaining)
         _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
-        draw_percentage(specs[i][1] + 19, remaining)
+        draw_percentage(47, remaining, RED if hot else None)
+        return img.resize((WIDGET_W, _SLOT_TILE_H), Image.LANCZOS)
 
-    return img.resize((WIDGET_W, height), Image.LANCZOS)
+    if key == "pomo":
+        stage_color = _stage_color(pomo["stage"])
+        if dim:
+            stage_color = stage_color[:3] + (int(255 - 145 * dim),)
+        _draw_ring(d, img, cx, cy, radius, stroke,
+                   pomo["progress"], stage_color)
+        _draw_icon_disc(d, cx, cy, glyph_size * 0.75, stage_color)
+        _draw_pomodoro_mark(d, cx, cy, glyph_size, (248, 248, 250, 255))
+        draw_percentage(47, pomo["progress"] * 100)
+        return img.resize((WIDGET_W, _SLOT_TILE_H), Image.LANCZOS)
+
+    remaining = values.get(key)
+    ring_color = GLM_BLUE if key == "glm" else CODEX_MAGENTA
+    _draw_ring(d, img, cx, cy, radius, llm_stroke,
+               0 if remaining is None else remaining / 100,
+               ring_color, no_data=remaining is None)
+    if key == "glm":
+        # v1.51：GLM 换成黑白 Z 标，底盘由标记函数自带（黑方块），不画蓝盘
+        _draw_glm_mark(d, cx, cy, glyph_size)
+    elif remaining is None:
+        draw_no_data_dash(cy)
+    else:
+        _draw_icon_disc(d, cx, cy, glyph_size * 0.75, CODEX_DISC)
+        _draw_codex_mark(d, cx, cy, glyph_size)
+    _draw_quota_badge(d, cx, cy, radius, remaining)
+    _draw_activity_overlay(img, cx, cy, radius, activity.get(key), now)
+    draw_percentage(47, remaining)
+    return img.resize((WIDGET_W, _SLOT_TILE_H), Image.LANCZOS)
+
+
+def _slot_tile_key(key, values, pomo, dim, activity, step):
+    """瓦片缓存键：只列会影响这一格像素的输入；动画相位取 100ms 量化。"""
+    act = activity.get(key) or "idle"
+    ph24 = step % 24 if (act == "busy" or key == "deepseek_api") else 0
+    ph16 = step % 16 if act == "blocked" else 0
+    if key == "pomo":
+        return ("pomo", pomo.get("stage"),
+                round(float(pomo.get("progress", 0.0)), 4), bool(dim))
+    if key == "deepseek":
+        return ("deepseek", values.get("deepseek"), act, ph24, ph16)
+    if key == "deepseek_api":
+        return ("deepseek_api", values.get("deepseek_api"), act, ph24, ph16)
+    if key == "opengo":
+        return ("opengo", values.get("opengo"), act, ph24, ph16)
+    return (key, values.get(key), act, ph24, ph16)
+
+
+def create_widget_image(values, pomo, dim, activity=None, glass=False,
+                        slots=None, now=None):
+    """生成窄幅状态轨：GLM、Codex（可多账号）、DeepSeek 两槽、OpenGo 与番茄阶段图标。
+
+    v1.59 渲染：整轨 = 缓存的圆角底板 + 6 张按状态签名缓存的槽瓦片；
+    每帧只重画状态变了的槽（数值变化、倒计时秒跳、呼吸/脉冲相位跳）。
+    每张瓦片自带所在位置的底板切片并在 3× 超采样后整体缩回 1×，
+    再按槽位贴回 1× 底图的前 60 行，像素结果与 v1.58 整轨绘制一致。
+
+    slots 为当前可见槽位（默认全量）：被判无响应的源由调用方整体摘掉，
+    轨道高度随可见槽数收缩。"""
+    keys = tuple(slots) if slots is not None else SLOT_KEYS
+    height = _widget_h(len(keys))
+    if now is None:
+        now = time.time()
+    activity = activity or {}
+    step = int(now * 10)
+    qnow = step / 10.0
+    img = _rail_background(len(keys)).copy()
+    n = len(keys)
+    for i, key in enumerate(keys):
+        sig = (n, _slot_tile_key(key, values, pomo, dim, activity, step))
+        tile = _SLOT_TILE_CACHE.get(sig)
+        if tile is None:
+            tile = _draw_slot_tile(key, i, n, values, pomo, dim,
+                                   activity, qnow)
+            _SLOT_TILE_CACHE[sig] = tile
+            if len(_SLOT_TILE_CACHE) > _SLOT_TILE_CACHE_MAX:
+                _SLOT_TILE_CACHE.popitem(last=False)
+        else:
+            _SLOT_TILE_CACHE.move_to_end(sig)
+        # 槽内容都落在瓦片上部的 60 行内；底部 12 行是下一槽顶部的底板
+        img.paste(tile.crop((0, 0, WIDGET_W, 60)), (0, 60 * i))
+    return img
 
 
 def _create_strip_image(progress=0.0, side="right", height=WIDGET_H):
@@ -2848,14 +2526,6 @@ def create_detail_image(info, target, glass=False):
             line_two_color = RED
         elif level == "normal":
             line_two_color = DEEPSEEK_BLUE
-        meta_x = 84
-    elif target == "mimo":
-        # v1.45：MiMo 不显示任何用量，详情卡只报会话状态（与呼吸灯同一语义）
-        state = info.get("mimo_activity")
-        value = {"busy": "忙", "blocked": "等待", "idle": "空闲"}.get(state, "未接")
-        title, accent = "MiMo 会话", MIMO_ORANGE
-        line_one = "不显示用量"
-        line_two = "呼吸灯随会话"
         meta_x = 84
     else:
         value = info["pomo_progress"] * 100
@@ -3215,18 +2885,6 @@ class GLMWidget:
                 "monthly": c.get("monthly"),
                 "unrestricted": bool(c.get("unrestricted", False)),
             }
-        mimo_saved = saved.get("mimo") or {}
-        self._mimo_remaining = mimo_saved.get("remaining")
-        # 同 glm 的 null 防御：显式 null 不走 get 默认值
-        mimo_reset_ts = mimo_saved.get("reset_ts")
-        self._mimo_reset_ts = (mimo_reset_ts
-                               if mimo_reset_ts and mimo_reset_ts > now
-                               else 0.0)
-        self._mimo_monthly_remaining = mimo_saved.get("monthly")
-        self._mimo_plan = mimo_saved.get("plan")
-        self._mimo_used_tokens = mimo_saved.get("used")
-        self._mimo_budget = mimo_saved.get("budget")
-        self._mimo_baseline_used = mimo_saved.get("baseline")
         # DeepSeek 账户余额（元）：三项一起恢复，首个刷新周期内被真实数据替换
         deepseek_saved = saved.get("deepseek") or {}
         self._deepseek_balance = deepseek_saved.get("balance")
@@ -3405,15 +3063,6 @@ class GLMWidget:
                         "unrestricted": c["unrestricted"],
                     }
                     for slug, c in self._codex.items()
-                },
-                "mimo": {
-                    "remaining": self._mimo_remaining,
-                    "reset_ts": self._mimo_reset_ts,
-                    "monthly": self._mimo_monthly_remaining,
-                    "plan": self._mimo_plan,
-                    "used": self._mimo_used_tokens,
-                    "budget": self._mimo_budget,
-                    "baseline": self._mimo_baseline_used,
                 },
                 "deepseek": {
                     "balance": self._deepseek_balance,
@@ -3869,8 +3518,6 @@ class GLMWidget:
             "opengo_windows": self._opengo,
             "opengo_tightest": self._opengo_tightest(),
             "opengo_note": self._opengo_note,
-            # v1.45：MiMo 不显示用量，详情卡只报会话状态（与呼吸灯同一语义）
-            "mimo_activity": self._activity.get("mimo"),
             "pomo_label": p["label"],
             "pomo_detail": detail,
             "pomo_progress": p["progress"],
@@ -3990,11 +3637,6 @@ class GLMWidget:
                         f"{label} 剩余 {item['remaining']:.0f}%（"
                         f"{_opengo_reset_text(name, item.get('reset_ts') or 0, self._reset_clock)}）")
             parts.append(" ".join(bits))
-        # v1.45：MiMo 不显示用量，tooltip 只报会话状态
-        _mimo_states = {"busy": "忙", "blocked": "等待输入", "idle": "空闲"}
-        parts.append("MiMo: 会话"
-                     + _mimo_states.get(self._activity.get("mimo"), "未接")
-                     + "（不显示用量，只看呼吸灯）")
         parts.append(f"番茄钟 {detail}")
         self.root.tooltip_text = " | ".join(parts)
         if self._panel_visible:
@@ -4105,8 +3747,7 @@ class GLMWidget:
         threading.Thread(target=run, daemon=True).start()
 
     def _do_refresh(self):
-        """全源刷新：各自独立线程拉取（任一源超时不拖累其余源 UI 更新）。
-        MiMo 不抓用量（v1.45 只做会话指示），所以不进这条链。"""
+        """全源刷新：各自独立线程拉取（任一源超时不拖累其余源 UI 更新）。"""
         for key in ("glm",):
             if key not in DISABLED_SOURCES:
                 self._refresh_source(key, schedule=False)
@@ -4123,9 +3764,7 @@ class GLMWidget:
         self._schedule()
 
     def _refresh_source(self, key, schedule=True):
-        """点击槽位刷新对应源（借鉴 Codenotch 点环重拉该 provider）。
-        pomo / mimo 槽无远程数据源，仅重绘（mimo 的会话闲忙由 2 秒活动
-        扫描线程驱动，不需要刷新）。"""
+        """点击槽位刷新对应源。pomo 槽无远程数据源，仅重绘。"""
         if key == "glm":
             self._spawn_fetch("glm", fetch_usage, self._apply_glm_usage)
         elif key == "deepseek":
@@ -4146,7 +3785,7 @@ class GLMWidget:
                 key,
                 lambda: fetch_codex_usage(home, key),
                 lambda result, s=slug: self._apply_codex_usage(result, s))
-        elif key in ("pomo", "mimo"):
+        elif key == "pomo":
             self._render()
         else:
             return
@@ -4205,32 +3844,6 @@ class GLMWidget:
                     reset_at_ts=result.get("weekly_reset_ts"))
                     if weekly_pct is not None else None),
             })
-        self._render()
-
-    def _apply_mimo_usage(self, mimo):
-        """UI 线程应用 MiMo 抓取结果；从未有过数据则保持 None（虚线空环，
-        不伪造读数）。
-
-        「config.json 里没有 mimo 段」是刻意的空态而非故障：图标保持挂载，
-        用户随时能看到这一槽、hover 也能读到「未配置」的原因；只有配了端点
-        却拉不到（域名不通 / 鉴权失败 / 响应里没读数）才计入无响应，连续
-        DEAD_AFTER 轮后摘牌、配通一次即挂回。"""
-        self._last_refresh = datetime.now().strftime("%H:%M:%S")
-        self._note_fetch_result(
-            "mimo", bool(mimo) or _mimo_config()[0] is None)
-        if mimo:
-            self._mimo_remaining = mimo["remaining"]
-            if mimo["remaining"] is not None:
-                self._set_targets(mimo=self._mimo_remaining)
-            self._mimo_reset_ts = mimo["reset_ts"]
-            self._mimo_monthly_remaining = mimo["monthly_remaining"]
-            self._mimo_plan = mimo["plan"]
-            self._mimo_used_tokens = mimo.get("used_tokens")
-            self._mimo_budget = mimo.get("budget")
-            self._mimo_baseline_used = mimo.get("baseline_used")
-            if self._mimo_remaining is not None:
-                self._check_alert("mimo", "MiMo 套餐", self._mimo_remaining)
-            self._save_state(throttle=True)
         self._render()
 
     def _apply_deepseek_balance(self, balance):
@@ -4366,17 +3979,13 @@ class GLMWidget:
         if not self._activity:
             self._activity = states
         else:
-            names = {"glm": "GLM", "mimo": "MiMo"}
+            names = {"glm": "GLM"}
             for key, new in states.items():
                 old = self._activity.get(key)
                 self._activity[key] = new
                 if old == "busy" and new != "busy":
-                    if key in ("mimo", "deepseek", "deepseek_api", "opengo"):
-                        # MiMo Desktop 自己就弹「任务完成」通知（设置里的
-                        # taskNotifications.completion），每轮对话结束再弹
-                        # 一条是重复；DeepSeek 两槽 v1.55 只借 busy 画呼吸
-                        # 指示「哪个 API 在跑」，不要每轮多弹会话结束提醒。
-                        # 呼吸灯与刷新节奏照常生效
+                    if key in ("deepseek", "deepseek_api", "opengo"):
+                        # 这几槽只借 busy 画呼吸指示「哪个在跑」，不弹会话结束提醒
                         continue
                     name = names.get(key)
                     if name is None:
