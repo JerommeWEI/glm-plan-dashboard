@@ -1,6 +1,6 @@
-# GLM Plan Dashboard v1.62
+# GLM Plan Dashboard v1.63
 
-GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额、OpenGo 订阅和番茄钟六个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何；v1.55 线宽加倍到 3.6px；v1.58 在 API 鲸鱼之后新增 OpenGo 订阅槽（三档最紧口径）；v1.59 状态轨改瓦片缓存渲染并删除已停用的 MiMo 代码；v1.60 精简代码；**v1.61 独立运行：DeepSeek / OpenGo 凭据改读项目本地 config.json（环境变量兜底），移除 DSH 凭据库与会话日志依赖，DeepSeek / OpenGo 不再有调用呼吸忙闲信号**；**v1.62 OpenGo 订阅槽改为与 GLM 同口径：主环与悬停卡大数字 = rolling 5h 剩余，周额度与重置倒计时同源同格式，monthly 仅解析入 state 不显示**；v1.55–v1.57 的 DSH 调用呼吸、v1.58 的 DSH opengo busy 均随依赖在 v1.61 移除，历史条目保留在更新日志）。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
+GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹钟，深色状态轨贴靠屏幕左/右缘：44px 宽的胶囊中依次显示 GLM、默认 Codex、DeepSeek 账户余额、DeepSeek API 余额、OpenGo 订阅和番茄钟六个图标（v1.53；v1.54 统一四个 LLM 槽外圈几何；v1.55 线宽加倍到 3.6px；v1.58 在 API 鲸鱼之后新增 OpenGo 订阅槽（三档最紧口径）；v1.59 状态轨改瓦片缓存渲染并删除已停用的 MiMo 代码；v1.60 精简代码；**v1.61 独立运行：DeepSeek / OpenGo 凭据改读项目本地 config.json（环境变量兜底），移除 DSH 凭据库与会话日志依赖，DeepSeek / OpenGo 不再有调用呼吸忙闲信号**；**v1.62 OpenGo 订阅槽改为与 GLM 同口径：主环与悬停卡大数字 = rolling 5h 剩余，周额度与重置倒计时同源同格式，monthly 仅解析入 state 不显示**；v1.55–v1.57 的 DSH 调用呼吸、v1.58 的 DSH opengo busy 均随依赖在 v1.61 移除，历史条目保留在更新日志）；**v1.63 进程独立：启动时检测 kill-on-close Job Object，自动以 CREATE_BREAKAWAY_FROM_JOB 脱离宿主重生（失败回退 WMI），DSH 重启不再连坐杀仪表盘**。额外的 `codex:bili` 账号与已到期的 MiMo 当前停用，不显示槽位，也不参与周期刷新和会话提醒。悬停图标可查看对应详情，空闲时状态轨自动缩成停靠侧 6px 进度细边。
 
 ## 预览
 
@@ -144,7 +144,7 @@ GLM + Codex + DeepSeek 悬浮小组件 + OpenGo 订阅用量 + 番茄工作闹�
 
 ```bash
 pip install -r requirements.txt
-python main.py             # 或双击 start.bat（pythonw 无窗口启动）
+python main.py             # 在 DSH 等命令 Job 中会自动脱离重生；或双击 start.bat（pythonw 无窗口启动）
 ```
 
 **API 配置来源（优先级从高到低）**：
@@ -175,15 +175,20 @@ python main.py             # 或双击 start.bat（pythonw 无窗口启动）
 
 **开机自启**：悬浮窗上右键 →「开机自启（点击切换）」，开启后登录 Windows 自动后台启动；对应注册表项 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `GlmDashboard`。
 
-**从自动化 / 沙盒环境重启（重要）**：部分自动化工具（如 DSH 等）的沙盒把每条命令放进带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Windows Job Object，命令一结束整棵进程树（含 `wscript` 拉起的 pythonw）会被强制回收——表现为"启动成功、几秒后无声消失、无任何日志"。正常在桌面双击 `start.bat` / `launch-dashboard.vbs` 不受影响；若必须从沙盒环境启动，让 explorer 代为启动，使 pythonw 挂到 explorer 进程树下、脱离沙盒 Job：
+**从自动化 / 沙盒环境重启（重要）**：部分自动化工具（如 DSH 等）的沙盒把每条命令放进带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Windows Job Object，命令一结束整棵进程树（含 `wscript` 拉起的 pythonw）会被强制回收——表现为"启动成功、几秒后无声消失、无任何日志"。
 
-```powershell
-C:\Windows\explorer.exe "E:\GIT_Space\glm-plan-dashboard\launch-dashboard.vbs"
-```
+**v1.63 起自动脱离**：`main.py` 启动时先查自身 Job 的 `LimitFlags`（`IsProcessInJob` + `QueryInformationJobObject(JobObjectExtendedLimitInformation)`）：若带 `KILL_ON_JOB_CLOSE`，就在 `_ensure_single_instance()` 之前用 `CREATE_BREAKAWAY_FROM_JOB` 把自身以 `pythonw.exe main.py --detached-child` 重生，父进程立即 exit 0；新进程不带该标志、不在 Job 内，DSH 退出/重启不再连坐。宿主不允许 breakaway 时自动回退 `WMI Win32_Process.Create`（新进程父为 WmiPrvSE）；两条路都失败才原位运行。`--no-detach` 可禁用自动脱离，`--detached-child` 是内部标志，不影响整轨单实例互斥。正常在桌面双击 `start.bat` / `launch-dashboard.vbs` 不在 Job 内，行为不变。
 
-在沙盒里直接 `wscript launch-dashboard.vbs`、`pythonw main.py` 或 `schtasks` 均不可行（前两者被 Job 连坐回收，后者被沙盒拦截）。从 Git Bash 直接调 explorer 传中文路径可能因参数编码丢失而不触发，改用 `powershell Start-Process explorer.exe -ArgumentList "<vbs 路径>"`。进程在跑但看不到悬浮窗时，先检查它是否缩成了屏缘 6px 细条（鼠标触及该侧屏缘即滑出），位置记忆在 `ui_state.json`。
+因此在 DSH 的 pwsh 工具里直接 `python main.py`（或 `Start-Process python.exe -ArgumentList 'main.py'`）即可，不必再绕 explorer。日志会有 `detach: 已用 CREATE_BREAKAWAY_FROM_JOB 启动独立进程`（或 WMI 回退那一行），随后是子进程的 `start: pid=<新 pid>`。若需手动兜底，仍可让 explorer 代为启动：`C:\Windows\explorer.exe "E:\GIT_Space\glm-plan-dashboard\launch-dashboard.vbs"`（从 Git Bash 直接调 explorer 传中文路径可能因参数编码丢失而不触发，改用 `powershell Start-Process explorer.exe -ArgumentList "<vbs 路径>"`）。在沙盒里直接 `wscript launch-dashboard.vbs` 或 `schtasks` 仍不可行（前者被 Job 连坐回收，后者被沙盒拦截）。进程在跑但看不到悬浮窗时，先检查它是否缩成了屏缘 6px 细条（鼠标触及该侧屏缘即滑出），位置记忆在 `ui_state.json`。
 
 ## 更新日志
+
+### v1.63
+- **需求与根因**：用户要求"独立运行插件, 不要被 DSH 的重启影响"。上一版是从 DSH 的 pwsh 工具里 `Start-Process pythonw main.py` 拉起的（v1.62 的 pid 30128）：实测 DSH 命令进程处于带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object（`LimitFlags=0x2800`，含 `0x2000` KILL_ON_JOB_CLOSE 与 `0x800` BREAKAWAY_OK），Job 关闭/DSH 重启时整棵进程树被回收，`dashboard.log` 没有退出记录。v1.61 去掉的是凭据与会话依赖，没有处理进程归属。
+- **自脱离**：新增 `_job_kill_on_close()`：`IsProcessInJob` + `QueryInformationJobObject(JobObjectExtendedLimitInformation)` 读 `LimitFlags`（256 字节 buffer offset 16，掩码 `0x2000`）。`__main__` 把自脱离放在 `_ensure_single_instance()` 之前：argv 不含 `--detached-child` / `--no-detach` 且命中 kill-on-close Job 时，`_relaunch_detached()` 以 `pythonw.exe main.py --detached-child` + `CREATE_BREAKAWAY_FROM_JOB` 重生并 `sys.exit(0)`；breakaway 被拒（OSError）时 `_relaunch_via_wmi(args, root)` 用 `powershell -Command Invoke-CimMethod Win32_Process.Create` 回退（`CommandLine` / `CurrentDirectory` 经环境变量传参）；都失败才原位运行并写日志。
+- **边界**：新进程不在任何 Job 中；`--detached-child` 跳过自脱离检查但照常走 `Global\GlmDashboard_SingleInstance` 互斥，重复启动第二次仍被单实例吞掉；`--no-detach` 留给调试。未改刷新、凭据、渲染、开机自启（Run 键仍指向 `pythonw main.py`）；README 顶部与「从自动化 / 沙盒环境重启」小节已同步为「DSH shell 里直接 `python main.py` 即可，自动脱离；explorer 仅作手动兜底」。
+- **验证**：`python -m py_compile main.py`；`docs/v161-independent-selftest.py` 与 `docs/opengo-v158-selftest.py` 全过（ALL OK）。DSH pwsh 工具里 `Start-Process anaconda\python.exe main.py`：launcher pid 14756 立即 exit 0，日志 `detach: 已用 CREATE_BREAKAWAY_FROM_JOB 启动独立进程`，新进程 `pythonw.exe main.py --detached-child` pid 46832、SessionId=1、跨进程 `IsProcessInJob=False`；`dashboard.log` `[2026-12-18 09:25:27] start: pid=46832`，`ui_state.json` mtime 09:25:27。已有实例 pid 50608 在跑时重复启动，pid 50608 保持存活、进程数仍为 1。WMI 回退用带空格路径的探针单独实跑：pid 38448、`in_job=0`、argv 与 cwd 保真。
+- **规模**：main.py 2613 → 2688 行（+75），115729 → 119981 bytes；已提交 main 分支。
 
 ### v1.62
 - **需求与依据**：OpenCode Go 套餐与 ZCode GLM 计费规则同构（滚动 5h 短期窗口 + 周额度），用户要求「鼠标悬停展示的结果应该是一样的，光圈剩余量表示的结果是一样的，以 GLM 的结果为准」。此前 OpenGo 槽（v1.58）自成一套：环与数字取 rolling / weekly / monthly 三档最紧值、`<20%` 整环转红、悬停卡三行罗列三窗口并把标题右侧标成「最紧 5h/周/月」——与 GLM 的「环 = 5h 短期剩余、卡 = 大数字 + 周额度 + 短期重置」语义不一致，故重做为 GLM 同口径。

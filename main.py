@@ -1,4 +1,4 @@
-"""GLM + Codex + DeepSeek + OpenGo 悬浮小组件 + 番茄工作闹钟（v1.62）。
+"""GLM + Codex + DeepSeek + OpenGo 悬浮小组件 + 番茄工作闹钟（v1.63）。
 
 状态轨：GLM 额度、Codex 周额度（可多账号）、DeepSeek 账户余额、DeepSeek API 余额、
 OpenGo 订阅（与 GLM 同口径：主环/大数字 = rolling 5h 剩余，悬停卡 = 周额度 + 5h 重置）、番茄阶段。
@@ -10,10 +10,13 @@ v1.61 独立运行：不再读取 DSH 凭据库与会话日志；DeepSeek / Open
 config.json（环境变量兜底），DeepSeek / OpenGo 不再有调用呼吸忙闲信号。
 v1.62 OpenGo 与 GLM 同口径：主环与悬停卡大数字取 5h(rolling) 剩余，卡片第 1 行周额度、
 第 2 行 5h 重置倒计时（文案与 GLM 同源）；monthly 仍解析入 state，但不参与显示。
+v1.63 进程独立：启动时若自身位于 kill-on-close 的 Job Object（如 DSH 命令沙盒），用
+CREATE_BREAKAWAY_FROM_JOB 以 pythonw 重生并退出父进程；不可 breakaway 时回退 WMI
+Win32_Process.Create。新进程不随宿主退出/重启被杀；--no-detach 禁用，--detached-child 为内部标志。
 
 结构（自上而下）：Windows 外观/配置读取 → 各源 fetch → 本地会话闲忙扫描 → 番茄状态
 → 图标/详情/菜单绘制 → 分层窗口 → 显示器/贴边几何 → GLMWidget 类（窗口与交互）
-→ 单实例与入口。凭据来源：GLM 走 ZCode/本地 config.json；DeepSeek 平台账户 token 读
+→ Job 自脱离 → 单实例与入口。凭据来源：GLM 走 ZCode/本地 config.json；DeepSeek 平台账户 token 读
 config.json 的 deepseek.account_token（或环境变量 DEEPSEEK_ACCOUNT_TOKEN）；DeepSeek API
 key 读 deepseek.api_key（或 DEEPSEEK_API_KEY）；OpenGo key 读 opengo.api_key（或 OPENGO_API_KEY）。
 任何接口失败都保留既有读数，不伪造数字。
@@ -2577,6 +2580,73 @@ class GLMWidget:
         threading.Thread(target=self._activity_loop, daemon=True).start()
         self.root.mainloop()
 
+def _job_kill_on_close():
+    """当前进程是否位于 close 即杀子的 Windows Job Object（如 DSH 的命令沙盒）。"""
+    try:
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.IsProcessInJob.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        kernel32.IsProcessInJob.restype = ctypes.c_int
+        kernel32.QueryInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.QueryInformationJobObject.restype = ctypes.c_int
+        in_job = ctypes.c_int(0)
+        if not kernel32.IsProcessInJob(kernel32.GetCurrentProcess(), None, ctypes.byref(in_job)):
+            return False
+        if not in_job.value:
+            return False
+        buf = ctypes.create_string_buffer(256)
+        returned = ctypes.c_uint32(0)
+        if not kernel32.QueryInformationJobObject(None, 9, buf, len(buf), ctypes.byref(returned)):
+            return True
+        limit_flags = ctypes.c_uint32.from_buffer(buf, 16).value
+        return bool(limit_flags & 0x2000)
+    except Exception:
+        return False
+
+def _detach_args():
+    exe = Path(sys.executable)
+    pyw = exe.with_name('pythonw.exe')
+    if pyw.exists():
+        exe = pyw
+    return [str(exe), str(Path(__file__).resolve()), '--detached-child']
+
+def _relaunch_detached():
+    """把自身重生到一个不属于宿主 Job 的进程：先 CREATE_BREAKAWAY_FROM_JOB，失败回退 WMI。"""
+    import subprocess
+    root = str(Path(__file__).resolve().parent)
+    args = _detach_args()
+    no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+    try:
+        flags = getattr(subprocess, 'CREATE_BREAKAWAY_FROM_JOB', 0x01000000) | no_window
+        subprocess.Popen(args, cwd=root, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print('detach: 已用 CREATE_BREAKAWAY_FROM_JOB 启动独立进程')
+        return True
+    except OSError as exc:
+        print(f'detach: CREATE_BREAKAWAY_FROM_JOB 失败: {exc}；回退 WMI Win32_Process.Create')
+    return _relaunch_via_wmi(args, root)
+
+def _relaunch_via_wmi(args, root=None):
+    """WMI Win32_Process.Create 重生（新进程父为 WmiPrvSE，不在宿主 Job 内）。"""
+    import subprocess
+    root = root or str(Path(__file__).resolve().parent)
+    no_window = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+    try:
+        ps = ("$ErrorActionPreference='Stop';"
+              "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:GLM_DETACH_CMD;CurrentDirectory=$env:GLM_DETACH_CWD};"
+              "if($r.ReturnValue -ne 0){[Console]::Error.WriteLine($r.ReturnValue);exit 1};"
+              "[Console]::Out.Write($r.ProcessId)")
+        env = os.environ.copy()
+        env['GLM_DETACH_CMD'] = subprocess.list2cmdline(args)
+        env['GLM_DETACH_CWD'] = root
+        cp = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps], env=env, capture_output=True, text=True, timeout=20, creationflags=no_window)
+        if cp.returncode == 0:
+            print(f'detach: 已用 WMI Win32_Process.Create 启动独立进程 pid={cp.stdout.strip()}')
+            return True
+        print(f'detach: WMI 回退失败 rc={cp.returncode} {cp.stderr.strip()[:200]}')
+    except Exception as exc:
+        print(f'detach: WMI 回退异常: {exc}')
+    return False
+
 def _ensure_single_instance():
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     create_mutex = kernel32.CreateMutexW
@@ -2587,6 +2657,11 @@ def _ensure_single_instance():
         sys.exit(0)
     return mutex
 if __name__ == '__main__':
+    if not ({'--detached-child', '--no-detach'} & set(sys.argv[1:])) and _job_kill_on_close():
+        print('检测到所在进程位于 kill-on-close Job Object（宿主退出会连坐），尝试脱离宿主独立运行')
+        if _relaunch_detached():
+            sys.exit(0)
+        print('detach: 未能脱离 Job，当前进程继续原位运行')
     _single_mutex = _ensure_single_instance()
     try:
         _presence_dir = 'E:\\GIT_Space\\safety-precautions'
