@@ -1,4 +1,4 @@
-"""GLM + Codex + DeepSeek + OpenGo 悬浮小组件 + 番茄工作闹钟（v1.63）。
+"""GLM + Codex + DeepSeek + OpenGo 悬浮小组件 + 番茄工作闹钟（v1.64）。
 
 状态轨：GLM 额度、Codex 周额度（可多账号）、DeepSeek 账户余额、DeepSeek API 余额、
 OpenGo 订阅（与 GLM 同口径：主环/大数字 = rolling 5h 剩余，悬停卡 = 周额度 + 5h 重置）、番茄阶段。
@@ -13,6 +13,8 @@ v1.62 OpenGo 与 GLM 同口径：主环与悬停卡大数字取 5h(rolling) 剩�
 v1.63 进程独立：启动时若自身位于 kill-on-close 的 Job Object（如 DSH 命令沙盒），用
 CREATE_BREAKAWAY_FROM_JOB 以 pythonw 重生并退出父进程；不可 breakaway 时回退 WMI
 Win32_Process.Create。新进程不随宿主退出/重启被杀；--no-detach 禁用，--detached-child 为内部标志。
+v1.64 停用并移除进程内嵌的 presence_lock（摄像头人脸检测 → 离座锁屏/熄屏）启动块，
+不再加载 E:/GIT_Space/safety-precautions 或占用摄像头；其余额度/余额/番茄功能不变。
 
 结构（自上而下）：Windows 外观/配置读取 → 各源 fetch → 本地会话闲忙扫描 → 番茄状态
 → 图标/详情/菜单绘制 → 分层窗口 → 显示器/贴边几何 → GLMWidget 类（窗口与交互）
@@ -2663,14 +2665,6 @@ if __name__ == '__main__':
             sys.exit(0)
         print('detach: 未能脱离 Job，当前进程继续原位运行')
     _single_mutex = _ensure_single_instance()
-    try:
-        _presence_dir = 'E:\\GIT_Space\\safety-precautions'
-        if _presence_dir not in sys.path:
-            sys.path.insert(0, _presence_dir)
-        import presence_lock as _presence
-        threading.Thread(target=_presence.run_service, kwargs={'camera': None}, name='presence-lock', daemon=True).start()
-    except Exception:
-        traceback.print_exc()
     _RESTART_LIMIT, _restarts = (5, 0)
     while True:
         try:
